@@ -93,7 +93,10 @@ class AggregateBaseline:
         saved = joblib.load(path)
         if tuple(saved["features"]) != FEATURES or tuple(saved["classes"]) != CLASSES:
             raise ValueError(f"{path} was trained with a different feature or class list")
-        return saved["scorer"]
+        scorer = saved["scorer"]
+        # Threads speed up training. A prediction is so small that starting them costs more.
+        scorer.model.n_jobs = 1
+        return scorer
 
 
 def load_scorer(path: str | Path | None):

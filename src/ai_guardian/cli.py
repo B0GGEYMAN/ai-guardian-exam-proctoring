@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import sys
@@ -168,9 +169,12 @@ def cmd_purge(args) -> None:
 def cmd_agent(args) -> None:
     from .agent import run_agent
 
-    token = os.environ.get("AI_GUARDIAN_SESSION_TOKEN")
+    # Not an option of the command: it would stay in the shell history.
+    token = os.environ.get("AI_GUARDIAN_SESSION_TOKEN") or getpass.getpass(
+        "Token from the exam page (nothing appears while you paste): "
+    ).strip()
     if not token:
-        raise ValueError("set AI_GUARDIAN_SESSION_TOKEN to the token of the exam session")
+        raise ValueError("the agent needs the token that the exam page copies")
     run_agent(args.server, args.session, token, args.blocklist)
 
 
@@ -239,7 +243,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--db", default=database)
     p.set_defaults(run=cmd_purge)
 
-    p = commands.add_parser("agent", help="desktop app monitor for a running session")
+    p = commands.add_parser("agent", help="desktop app monitor for a running session; asks for its token")
     p.add_argument("--server", default="http://127.0.0.1:5000")
     p.add_argument("--session", required=True, help="session id")
     p.add_argument("--blocklist", help="YAML blocklist (default: packaged one)")
@@ -254,6 +258,6 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, RuntimeError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):  # Ctrl+C, or Ctrl+D when asked for the token
         return 130
     return 0

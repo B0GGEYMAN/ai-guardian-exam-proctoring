@@ -158,6 +158,7 @@ def test_pages_and_security_headers(client):
         assert "default-src 'self'" in reply.headers["Content-Security-Policy"]
         assert "unsafe" not in reply.headers["Content-Security-Policy"]
     page = client.get("/").text
+    assert "Desktop agent (optional)" in page and "<details open" not in page
     assert "agree to be monitored" in page and "style=" not in page and "onclick" not in page
 
 

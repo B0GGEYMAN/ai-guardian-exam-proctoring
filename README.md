@@ -88,8 +88,19 @@ ai-guardian evaluate models/cnn_lstm.keras
 | `AI_GUARDIAN_DB` | `instance/guardian.db` | SQLite file |
 
 A model trained on synthetic data is not fit for real sessions; keep the default rules
-until you have trained on suitable recordings. The optional desktop agent
-(`ai-guardian agent --help`) also reports blocklisted apps.
+until you have trained on suitable recordings.
+
+### Desktop agent (optional)
+
+A student can also run `ai-guardian agent` during the exam. It reports when an app on the
+[blocklist](src/ai_guardian/data/blocklist.yml) is open and when the active window changes,
+without its title. The exam page has a closed "Desktop agent" section that copies the
+command, and separately the session token, which the agent asks for. The page never shows
+the token.
+
+**A silent agent proves nothing.** It may not be running, the app may have been renamed, or
+the student may have changed the program. Treat its reports as a hint and its silence as no
+information.
 
 ## Results in short
 

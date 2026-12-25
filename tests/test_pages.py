@@ -20,7 +20,7 @@ vm.runInContext(`(async () => { ${process.argv[2]} })()`, page)
   .then((result) => console.log(JSON.stringify(result)));
 """
 STUDENT = """
-const element = () => ({ addEventListener() {}, prepend() {} });
+const element = () => ({ addEventListener(type, action) { this["on" + type] = action; }, prepend() {} });
 const received = [], made = {};
 const video = () => {
   const track = { readyState: "live" };
@@ -40,14 +40,14 @@ class Sound {
     return { connect() {} };
   }
 }
-made.studentForm = { addEventListener: (_, start) => { page.start = start; } };
 const page = {
   clearInterval, setInterval() {}, received, video, checkIns: 0, microphone: true,
   FormData: Form, AudioContext: Sound, AudioWorkletNode: class { port = {}; },
   navigator: { mediaDevices: { getUserMedia: async (wanted) => {
     if (wanted.audio && !page.microphone) throw new Error("Requested device not found");
     return media(Object.keys(wanted));
-  } } }, wait: (ms) => new Promise((done) => setTimeout(done, ms)),
+  } }, clipboard: { writeText: async (text) => { page.copied = text; } } },
+  location: { origin: "https://exam.example.edu" }, wait: (ms) => new Promise((done) => setTimeout(done, ms)),
   online: true, hang: false, refuse: 0,
   // Speeds the clock up. An old browser has no AbortSignal.timeout.
   AbortSignal: {}, AbortController, clearTimeout,
@@ -154,12 +154,23 @@ def test_a_request_that_never_ends_does_not_stop_the_monitoring():
 def test_a_laptop_without_a_microphone_can_check_in(microphone):
     check_ins, batches = run_page("student.js", STUDENT, f"""
         microphone = {json.dumps(microphone)};
-        await start({{ preventDefault() {{}}, target: {{ consent: "on" }} }});
+        await $("studentForm").onsubmit({{ preventDefault() {{}}, target: {{ consent: "on" }} }});
         await sendSample();
         return [checkIns, received];
     """)
     assert check_ins == 1
     assert [e["type"] for e in batches[0]] == ([] if microphone else ["no_microphone"])
+
+
+def test_the_agent_command_comes_without_the_token_and_the_page_never_shows_it():
+    command, token, texts = run_page("student.js", STUDENT, """
+        session = { session_id: "5e55", token: "s3cret" };
+        const read = async (id) => { await $(id).onclick(); return copied; };
+        const command = await read("copyCommand"), token = await read("copyToken");
+        return [command, token, $("copied").textContent + $("message").textContent];
+    """)
+    assert command == "ai-guardian agent --server https://exam.example.edu --session 5e55"
+    assert token == "s3cret" and "s3cret" not in texts
 
 
 def test_a_slow_upload_is_finished_before_the_page_or_the_server_gives_up():

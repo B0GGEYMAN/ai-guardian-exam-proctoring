@@ -167,6 +167,22 @@ $("studentForm").addEventListener("submit", async (event) => {
   }
 });
 
+async function copy(text, done) {
+  try {
+    await navigator.clipboard.writeText(text);
+    $("copied").textContent = done;
+  } catch {
+    $("copied").textContent = "This browser did not allow copying.";
+  }
+}
+
+// The token stays out of the command, so that it does not end up in the shell history.
+$("copyCommand").addEventListener("click", () => copy(
+  `ai-guardian agent --server ${location.origin} --session ${session.session_id}`,
+  "Command copied. Run it in a terminal; it will ask for the token."));
+$("copyToken").addEventListener("click", () => copy(session.token,
+  "Token copied. Paste it when the agent asks, and do not share it."));
+
 $("fullscreen").addEventListener("click", () => document.documentElement.requestFullscreen());
 $("end").addEventListener("click", async () => {
   try {

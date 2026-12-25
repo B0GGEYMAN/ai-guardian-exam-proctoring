@@ -1,3 +1,4 @@
+import getpass
 import json
 import tracemalloc
 
@@ -5,6 +6,7 @@ import cv2
 import numpy as np
 import pytest
 
+from ai_guardian import agent
 from ai_guardian.cli import main
 from ai_guardian.demo import read_source, run_demo
 from ai_guardian.fusion.scorers import RuleScorer
@@ -112,6 +114,23 @@ def test_add_student_refuses_a_name_that_cannot_check_in(tmp_path, capsys):
     for name in ("", "  ", "x" * 81, "two\nlines"):
         assert main(["add-student", "S-1", name, "t@example.edu", "--db", path]) == 2
     assert main(["add-student", "S-1", "Test", "t@example.edu", "--db", path]) == 0
+
+
+def test_the_agent_asks_for_the_token_without_showing_it(monkeypatch, capsys):
+    """A token typed into the command would stay in the shell history."""
+    used, prompts = [], []
+    monkeypatch.setattr(agent, "run_agent", lambda server, session, token, blocklist: used.append(token))
+    monkeypatch.setattr(getpass, "getpass", lambda prompt: prompts.append(prompt) or answer)
+    monkeypatch.delenv("AI_GUARDIAN_SESSION_TOKEN", raising=False)
+    answer = " s3cret\n"
+    assert main(["agent", "--session", "5e55"]) == 0
+    assert used == ["s3cret"] and len(prompts) == 1
+    answer = ""
+    assert main(["agent", "--session", "5e55"]) == 2
+    monkeypatch.setenv("AI_GUARDIAN_SESSION_TOKEN", "from-env")
+    assert main(["agent", "--session", "5e55"]) == 0
+    assert used == ["s3cret", "from-env"] and len(prompts) == 2
+    assert "s3cret" not in "".join(capsys.readouterr())
 
 
 def test_cnn_lstm_without_tensorflow_explains(capsys, tmp_path):

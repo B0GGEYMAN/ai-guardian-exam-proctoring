@@ -20,6 +20,9 @@
         part; the proctor sees that there is no sound.</li>
       <li><b>This page:</b> leaving the tab, pasting and leaving full screen are logged.</li>
       <li><b>Screen (optional):</b> only if you share it below; analysed the same way, not saved.</li>
+      <li><b>Desktop agent (optional):</b> a separate program that runs only if you start it. It reports
+        the name of an app on the exam's blocklist when it is open, that no such app is open any more, and
+        that you changed windows. It never sends window titles or the names of other programs.</li>
       <li><b>Saved for {{ '%g' % retention_days }} days:</b> your name, ID, email, a risk score, and flags with reasons.</li>
       <li><b>Decisions:</b> software makes mistakes. A flag only asks a person to take a look; it never
         changes your result by itself. Ask your exam office about accommodations before you start.</li>
@@ -44,6 +47,16 @@
     </div>
     <h2>Events logged about you</h2>
     <ul id="events" class="log"></ul>
+    <details>
+      <summary>Desktop agent (optional)</summary>
+      <p>Only for exams that ask for it, on a computer where AI Guardian is installed. Copy the command,
+        run it in a terminal, then copy the token and paste it there.</p>
+      <div class="row">
+        <button id="copyCommand" type="button" class="quiet">Copy command</button>
+        <button id="copyToken" type="button" class="quiet">Copy token</button>
+      </div>
+      <p id="copied" class="muted" role="status"></p>
+    </details>
   </section>
   <p id="message" role="alert"></p>
 </main>

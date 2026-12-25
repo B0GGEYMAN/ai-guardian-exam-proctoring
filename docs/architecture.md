@@ -48,6 +48,9 @@ has only seen sessions with sound: with the sound removed from 12 synthetic sess
 random forest raised 5 flags instead of 26. The proctor therefore sees a "no microphone"
 event.
 
+The desktop agent runs on the student's computer, under the student's control. Its silence
+says nothing about which apps are open.
+
 ## Model inputs
 
 - `frames`: (batch, 8, 48, 64, 3), BGR, 0 to 255

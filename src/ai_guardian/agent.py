@@ -27,7 +27,9 @@ def run_agent(server: str, session_id: str, token: str, blocklist: str | None = 
     parts = urlsplit(server)
     if parts.scheme != "https" and parts.hostname not in ("127.0.0.1", "localhost", "::1"):
         raise ValueError("use https:// for a server on another machine")
-    monitor, unsent = AppMonitor(Blocklist.load(blocklist)), []
+    monitor = AppMonitor(Blocklist.load(blocklist))
+    # An earlier run may have stopped while a blocked app was open; start from a clean state.
+    unsent = [{"type": "app_clear", "detail": ""}]
     while True:
         unsent = (unsent + monitor.poll())[-50:]
         if unsent:

@@ -7,12 +7,14 @@ import struct
 import tempfile
 import threading
 import time
+import urllib.error
 
 import cv2
 import numpy as np
 import pytest
 from werkzeug.serving import make_server
 
+from ai_guardian import agent as agent_module
 from ai_guardian.agent import post_events, run_agent
 from ai_guardian.server import Settings, create_app
 from ai_guardian.server import app as app_module
@@ -459,3 +461,19 @@ def test_desktop_agent_over_http(app, client, session):
     assert client.get(f"/api/sessions/{session[0]}/events", headers=session[1]).json[0]["detail"] == "discord"
     with pytest.raises(ValueError, match="https"):
         run_agent("http://exam.example.edu", session[0], token)
+
+
+def test_a_restarted_agent_clears_an_app_that_was_closed_meanwhile(monkeypatch):
+    """The server keeps "blocked app open" until it hears otherwise."""
+    sent = []
+
+    def post(server, session_id, token, events):
+        if sent:
+            raise urllib.error.HTTPError(server, 401, "ended", None, None)
+        sent.extend(e["type"] for e in events)
+
+    monkeypatch.setattr(agent_module, "post_events", post)
+    polls = iter([[{"type": "blocked_app", "detail": "discord"}]])
+    monkeypatch.setattr(agent_module.AppMonitor, "poll", lambda self: next(polls, [{"type": "window_change"}]))
+    run_agent("http://127.0.0.1:1", "s", "t", interval=0)
+    assert sent == ["app_clear", "blocked_app"]  # in this order: a running app stays reported

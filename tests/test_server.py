@@ -3,6 +3,7 @@ import json
 import logging
 import sqlite3
 import struct
+import tempfile
 import threading
 import time
 
@@ -13,6 +14,7 @@ from werkzeug.serving import make_server
 
 from ai_guardian.agent import post_events, run_agent
 from ai_guardian.server import Settings, create_app
+from ai_guardian.server import app as app_module
 from ai_guardian.server import live as live_module
 from ai_guardian.server.live import decode_jpeg, jpeg_size
 from ai_guardian.vision import Detection, FaceState
@@ -276,6 +278,66 @@ def test_sample_rate_limit(client, session, monkeypatch):
     monkeypatch.setattr(live_module, "MIN_INTERVAL", 60.0)
     assert send(client, session).status_code == 200
     assert send(client, session).status_code == 429
+
+
+def test_a_too_early_sample_is_refused_before_it_is_decoded(client, session, monkeypatch):
+    assert send(client, session).status_code == 200
+    monkeypatch.setattr(live_module, "MIN_INTERVAL", 60.0)
+    decoded = []
+    monkeypatch.setattr(app_module, "decode_jpeg", decoded.append)
+    assert send(client, session).status_code == 429
+    assert decoded == []
+
+
+def test_one_student_occupies_one_analysis_at_a_time(app, session, detector):
+    """Parallel samples of one session are refused, not queued on server threads."""
+    entered, release = threading.Event(), threading.Event()
+
+    def slow(frame):
+        entered.set()
+        release.wait(10)
+        return []
+
+    detector.detect = slow
+    first = threading.Thread(target=send, args=(app.test_client(), session))
+    first.start()
+    try:
+        assert entered.wait(10)
+        assert send(app.test_client(), session).status_code == 429
+    finally:
+        release.set()
+        first.join()
+
+
+def test_uploads_never_touch_the_disk(client, session, tmp_path, monkeypatch):
+    image = jpeg(1300, 900)
+    assert len(image) > 500_000
+    body = (
+        b'--x\r\nContent-Disposition: form-data; name="frame"; filename="f.jpg"\r\n\r\n'
+        + image + b"\r\n--x--\r\n"
+    )
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "missing"))  # writing would fail
+    reply = client.post(
+        f"/api/sessions/{session[0]}/sample", data=body, headers=session[1],
+        content_type="multipart/form-data; boundary=x",
+    )
+    assert reply.status_code == 200
+
+
+def test_audio_interface_at_192_khz_is_accepted(client, session):
+    second = np.zeros(192_000, "<i2").tobytes()
+    assert send(client, session, audio=second, rate=192_000).status_code == 200
+
+
+def test_sample_in_flight_while_the_proctor_deletes_the_session(client, session, app, detector):
+    def delete_now(frame):
+        path = f"/api/proctor/sessions/{session[0]}"
+        assert app.test_client().delete(path, headers=PROCTOR).status_code == 200
+        return []
+
+    detector.detect = delete_now
+    assert send(client, session).status_code == 401
+    assert session[0] not in app.extensions["guardian"]["live"]._items
 
 
 def test_threshold(client, session):

@@ -6,6 +6,7 @@ import struct
 import threading
 import time
 from collections import OrderedDict, deque
+from contextlib import contextmanager
 
 import cv2
 import numpy as np
@@ -90,6 +91,7 @@ class LiveSession:
         self.frames: deque[np.ndarray] = deque(maxlen=WINDOW)
         self.pending: deque[str] = deque(maxlen=200)
         self.lock = threading.Lock()
+        self._last = -MIN_INTERVAL
         # When each recent step came in, on a clock that nobody can set back.
         self._steps: deque[float] = deque(maxlen=self.engine.config.span)
         self._flag: tuple[Flag, int] | None = None  # (engine flag, database row)
@@ -105,41 +107,55 @@ class LiveSession:
         self.engine = RiskEngine(self.engine.config)
         self._flag = None
 
-    def process(self, obs: Observation) -> None:
-        """Analyse one step, then store its score and any flag change."""
-        with self.lock:
-            now, tick = time.time(), time.monotonic()
-            silence = tick - self._steps[-1] if self._steps else 0.0
-            if self._steps and silence < MIN_INTERVAL:
-                raise TooFast
-            if silence > MAX_GAP:
-                self._start_over()
-            self._steps.append(tick)
-            while self.pending:
-                obs.events.append(self.pending.popleft())
-            row = self.extractor.step(obs)
-            self.features.append(row)
-            self.frames.append(thumbnail(obs.frame))
-            pad = WINDOW - len(self.features)
-            window = np.stack([self.features[0]] * pad + list(self.features))[None]
-            images = np.stack([self.frames[0]] * pad + list(self.frames))[None]
-            proba = self.scorer.predict_proba(window, images)[0]
+    @contextmanager
+    def turn(self):
+        """Reserve the session for one sample; enter this before decoding anything.
 
-            opened = self.engine.update(proba, row)
-            if opened is not None:
-                start = now - (tick - self._steps[opened.start - self.engine.step_index - 1])
-                row_id = self.store.add_flag(
-                    self.session_id, start, now, opened.label, opened.peak, opened.reasons
-                )
-                self._flag = (opened, row_id)
-            elif self._flag is not None:
-                if self.engine.active is None:
-                    self._flag = None
-                else:
-                    self.store.extend_flag(self._flag[1], now, self._flag[0].peak)
-            self.store.add_point(
-                self.session_id, now, self.engine.smoothed, CLASSES[int(proba.argmax())]
+        A client that sends too much is refused at once, so it can never hold
+        more than one server thread.
+        """
+        if not self.lock.acquire(blocking=False):
+            raise TooFast
+        try:
+            now = time.monotonic()
+            if now - self._last < MIN_INTERVAL:
+                raise TooFast
+            self._last = now
+            yield
+        finally:
+            self.lock.release()
+
+    def process(self, obs: Observation) -> None:
+        """Analyse one step, then store its score and any flag change (inside ``turn``)."""
+        now, tick = time.time(), time.monotonic()
+        if self._steps and tick - self._steps[-1] > MAX_GAP:
+            self._start_over()
+        self._steps.append(tick)
+        while self.pending:
+            obs.events.append(self.pending.popleft())
+        row = self.extractor.step(obs)
+        self.features.append(row)
+        self.frames.append(thumbnail(obs.frame))
+        pad = WINDOW - len(self.features)
+        window = np.stack([self.features[0]] * pad + list(self.features))[None]
+        images = np.stack([self.frames[0]] * pad + list(self.frames))[None]
+        proba = self.scorer.predict_proba(window, images)[0]
+
+        opened = self.engine.update(proba, row)
+        if opened is not None:
+            start = now - (tick - self._steps[opened.start - self.engine.step_index - 1])
+            row_id = self.store.add_flag(
+                self.session_id, start, now, opened.label, opened.peak, opened.reasons
             )
+            self._flag = (opened, row_id)
+        elif self._flag is not None:
+            if self.engine.active is None:
+                self._flag = None
+            else:
+                self.store.extend_flag(self._flag[1], now, self._flag[0].peak)
+        self.store.add_point(
+            self.session_id, now, self.engine.smoothed, CLASSES[int(proba.argmax())]
+        )
 
 
 class LiveSessions:

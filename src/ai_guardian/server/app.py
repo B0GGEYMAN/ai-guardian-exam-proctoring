@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hmac
+import io
 import json
 import logging
 import math
 import os
 import re
+import sqlite3
 import threading
 import time
 from collections import defaultdict, deque
@@ -15,7 +17,7 @@ from dataclasses import dataclass
 from functools import wraps
 
 import numpy as np
-from flask import Flask, abort, jsonify, render_template, request
+from flask import Flask, Request, abort, jsonify, render_template, request
 from werkzeug.exceptions import HTTPException
 
 from ..audio.features import to_mono_16k
@@ -84,6 +86,13 @@ class FailureLimiter:
             self._failures[key].append(time.time())
 
 
+class InMemoryRequest(Request):
+    """Werkzeug moves uploads over 500 KB to a temporary file; we promise not to."""
+
+    def _get_file_stream(self, *args, **kwargs):
+        return io.BytesIO()
+
+
 def _bearer() -> str:
     scheme, _, token = request.headers.get("Authorization", "").partition(" ")
     return token.strip() if scheme.lower() == "bearer" else ""
@@ -136,8 +145,8 @@ def _parse_audio() -> np.ndarray | None:
         rate = int(request.form.get("sample_rate", ""))
     except ValueError:
         abort(400, "invalid sample_rate")
-    if not 8000 <= rate <= 96000 or len(raw) % 2 or len(raw) > rate * 2 * 3:
-        abort(400, "audio must be at most 3 s of 16-bit mono PCM at 8-96 kHz")
+    if not 8000 <= rate <= 192000 or len(raw) % 2 or len(raw) > rate * 2 * 3:
+        abort(400, "audio must be at most 3 s of 16-bit mono PCM at 8-192 kHz")
     return to_mono_16k(np.frombuffer(raw, "<i2"), rate) if raw else None
 
 
@@ -155,6 +164,7 @@ def create_app(settings: Settings | None = None, detector=None, faces=None) -> F
     """Build the app. ``detector`` and ``faces`` can be injected for tests."""
     settings = settings or Settings.from_env()
     app = Flask(__name__)
+    app.request_class = InMemoryRequest
     app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024
     app.json.sort_keys = False
 
@@ -268,14 +278,18 @@ def create_app(settings: Settings | None = None, detector=None, faces=None) -> F
         except ValueError:
             abort(400, "events must be JSON")
         events = _parse_events(raw_events)
-        observation = Observation(
-            frame=_parse_image("frame"), audio=_parse_audio(), screen=_parse_image("screen"),
-            events=[kind for kind, _ in events],
-        )
+        session = live.get(session_id, threshold())
         try:
-            live.get(session_id, threshold()).process(observation)
+            with session.turn():
+                session.process(Observation(
+                    frame=_parse_image("frame"), audio=_parse_audio(),
+                    screen=_parse_image("screen"), events=[kind for kind, _ in events],
+                ))
         except TooFast:
             abort(429, "samples are arriving too fast")
+        except sqlite3.IntegrityError:  # the proctor deleted the session in the meantime
+            live.drop(session_id)
+            abort(401, "unknown or ended session")
         if events:
             store.add_events(session_id, events)
         return jsonify(status="ok")

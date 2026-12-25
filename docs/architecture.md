@@ -75,7 +75,9 @@ Each flag carries reasons built from the raw features, such as "phone-like objec
 Flask and SQLite. Media is decoded in memory, reduced to features and dropped; the
 last eight 48x64 thumbnails per session stay in memory for the CNN. Analysis state is
 per process, so run **one** process with several threads, for example
-`waitress-serve --call ai_guardian.server:create_app`.
+`waitress-serve --inbuf-overflow=2097152 --call ai_guardian.server:create_app`. The first
+option keeps uploads in memory; Waitress otherwise buffers bodies over 512 KB in a
+temporary file. A session has at most one sample in analysis; a second one gets a 429.
 
 | Route | Who | Purpose |
 |---|---|---|

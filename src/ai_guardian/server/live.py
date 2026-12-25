@@ -211,6 +211,5 @@ class LiveSessions:
     def set_threshold(self, value: float) -> None:
         with self._lock:
             items = list(self._items.values())
-        for item in items:
-            with item.lock:
-                item.engine.set_threshold(value)
+        for item in items:  # no session lock: the engine reads its settings once per step
+            item.engine.set_threshold(value)

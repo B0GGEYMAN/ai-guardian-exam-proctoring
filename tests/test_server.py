@@ -373,6 +373,16 @@ def test_one_student_occupies_one_analysis_at_a_time(app, session, detector):
         first.join()
 
 
+def test_threshold_change_does_not_wait_for_or_block_a_sample(client, session, app):
+    live = app.extensions["guardian"]["live"]
+    with live.get(session[0], 0.6).turn():  # a sample is being analysed
+        change = threading.Thread(target=live.set_threshold, args=(0.8,), daemon=True)
+        change.start()
+        change.join(5)
+        assert not change.is_alive()
+    assert live.get(session[0], 0.6).engine.config.threshold == 0.8
+
+
 def test_uploads_never_touch_the_disk(client, session, tmp_path, monkeypatch):
     image = jpeg(1300, 900)
     assert len(image) > 500_000

@@ -56,12 +56,16 @@ maximum and last value of each feature, and no images.
 
 ## From scores to flags
 
-Risk is `1 - P(normal)`. `fusion/risk.py` then applies:
+Risk is `1 - P(normal)`. For the first 7 steps it is scaled by the real share of the
+window, which is still padded with copies of step one. `fusion/risk.py` then applies:
 
 1. **Smoothing:** an exponential moving average (newest step weighs 0.45).
 2. **Persistence:** at least 4 of the last 6 steps must be over the threshold.
 3. **Hysteresis:** an open flag closes only 0.2 below the threshold (or at half of it,
    if that is higher).
+
+The live server starts this evidence afresh after 10 s without a sample, so that a flag
+never spans a network outage.
 
 Each flag carries reasons built from the raw features, such as "phone-like object in
 5 of 6 steps (best confidence 0.81)", so that a proctor can check the claim.

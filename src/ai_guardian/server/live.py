@@ -10,7 +10,7 @@ from collections import OrderedDict, deque
 import cv2
 import numpy as np
 
-from .. import CLASSES, STEP_SECONDS
+from .. import CLASSES
 from ..fusion.risk import Flag, RiskConfig, RiskEngine
 from ..fusion.windows import WINDOW
 from ..pipeline import FeatureExtractor, Observation, thumbnail
@@ -19,6 +19,7 @@ from .store import Store
 MAX_PIXELS = 1920 * 1200
 MAX_SCANS = 32  # progressive files have about 10; each scan costs a pass over the image
 MIN_INTERVAL = 0.2  # seconds between samples of one session
+MAX_GAP = 10.0  # seconds without a sample after which earlier evidence no longer counts
 
 
 class TooFast(Exception):
@@ -89,16 +90,31 @@ class LiveSession:
         self.frames: deque[np.ndarray] = deque(maxlen=WINDOW)
         self.pending: deque[str] = deque(maxlen=200)
         self.lock = threading.Lock()
-        self._last = 0.0
+        # When each recent step came in, on a clock that nobody can set back.
+        self._steps: deque[float] = deque(maxlen=self.engine.config.span)
         self._flag: tuple[Flag, int] | None = None  # (engine flag, database row)
+
+    def _start_over(self) -> None:
+        """Forget the evidence, and close any open flag at its last sample.
+
+        Otherwise a flag would cover a network outage, and steps from before and
+        after it would add up as if they had followed each other.
+        """
+        self.features.clear()
+        self.frames.clear()
+        self.engine = RiskEngine(self.engine.config)
+        self._flag = None
 
     def process(self, obs: Observation) -> None:
         """Analyse one step, then store its score and any flag change."""
         with self.lock:
-            now = time.time()
-            if now - self._last < MIN_INTERVAL:
+            now, tick = time.time(), time.monotonic()
+            silence = tick - self._steps[-1] if self._steps else 0.0
+            if self._steps and silence < MIN_INTERVAL:
                 raise TooFast
-            self._last = now
+            if silence > MAX_GAP:
+                self._start_over()
+            self._steps.append(tick)
             while self.pending:
                 obs.events.append(self.pending.popleft())
             row = self.extractor.step(obs)
@@ -111,7 +127,7 @@ class LiveSession:
 
             opened = self.engine.update(proba, row)
             if opened is not None:
-                start = now - (self.engine.step_index - opened.start) * STEP_SECONDS
+                start = now - (tick - self._steps[opened.start - self.engine.step_index - 1])
                 row_id = self.store.add_flag(
                     self.session_id, start, now, opened.label, opened.peak, opened.reasons
                 )

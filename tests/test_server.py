@@ -149,6 +149,74 @@ def test_phone_leads_to_one_flag_that_can_be_reviewed(client, session, detector)
     assert overview["sessions"][0]["pending"] == 0 and overview["signals"]["faces"] == "fake"
 
 
+class Clock:
+    """Stands in for the time module: a wall clock that can jump and a steady one."""
+
+    def __init__(self):
+        self.wall, self.steady = 1_800_000_000.0, 50.0
+
+    def time(self):
+        return self.wall
+
+    def monotonic(self):
+        return self.steady
+
+    def advance(self, seconds):
+        self.wall += seconds
+        self.steady += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(live_module, "time", clock)
+    return clock
+
+
+def send_steps(client, session, clock, count, spacing=0.5):
+    for _ in range(count):
+        clock.advance(spacing)
+        assert send(client, session).status_code == 200
+
+
+def test_setting_the_server_clock_back_does_not_block_a_student(client, session, clock, monkeypatch):
+    monkeypatch.setattr(live_module, "MIN_INTERVAL", 0.2)
+    send_steps(client, session, clock, 1)
+    clock.wall -= 3600
+    send_steps(client, session, clock, 1)
+
+
+def test_a_network_outage_is_not_part_of_a_flag(client, session, detector, clock):
+    detector.found = [Detection("person", 0.9), Detection("phone", 0.9)]
+    send_steps(client, session, clock, 12)
+    detector.found = []
+    clock.advance(600)
+    send_steps(client, session, clock, 12)
+    (flag,) = client.get("/detections", headers=PROCTOR).json
+    assert flag["end_ts"] - flag["start_ts"] < 7
+
+
+def test_evidence_does_not_add_up_across_an_outage(client, session, detector, clock):
+    send_steps(client, session, clock, 8)
+    detector.found = [Detection("person", 0.9), Detection("phone", 0.8)]
+    send_steps(client, session, clock, 4)
+    clock.advance(600)
+    send_steps(client, session, clock, 3)
+    assert client.get("/detections", headers=PROCTOR).json == []
+
+
+def test_flag_start_is_the_time_of_its_first_step(client, session, detector, clock):
+    """Browsers slow a hidden page down to one sample per second."""
+    send_steps(client, session, clock, 8, spacing=1.0)
+    detector.found = [Detection("person", 0.9), Detection("phone", 0.9)]
+    began = clock.wall
+    send_steps(client, session, clock, 10, spacing=1.0)
+    live = client.application.extensions["guardian"]["live"].get(session[0], 0.6)
+    first_step = live.engine.flags[0].start
+    (flag,) = client.get("/detections", headers=PROCTOR).json
+    assert flag["start_ts"] == began + (first_step - 8 + 1) * 1.0
+
+
 def test_events_are_logged_and_drive_risk(client, session):
     path = f"/api/sessions/{session[0]}/events"
     body = {"events": [{"type": "blocked_app", "detail": "anydesk"}]}

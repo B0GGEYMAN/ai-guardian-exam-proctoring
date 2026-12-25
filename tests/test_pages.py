@@ -9,6 +9,7 @@ import pytest
 
 import ai_guardian.server
 from ai_guardian.pipeline import FEATURES, FeatureExtractor, Observation
+from ai_guardian.server.live import MAX_GAP
 
 STATIC = Path(ai_guardian.server.__file__).parent / "static"
 LOAD = """
@@ -24,7 +25,8 @@ const received = [];
 const page = {
   FormData, received, wait: (ms) => new Promise((done) => setTimeout(done, ms)),
   online: true, hang: false,
-  AbortSignal: { timeout: (ms) => AbortSignal.timeout(ms / 1000) }, // speeds the clock up
+  // Speeds the clock up.
+  AbortSignal: { timeout: (ms) => { page.patience = ms; return AbortSignal.timeout(ms / 1000); } },
   window: element(),
   document: { ...element(), getElementById: element, createElement: element },
   fetch: async (url, { body, signal }) => {
@@ -117,6 +119,14 @@ def test_a_request_that_never_ends_does_not_stop_the_monitoring():
         await sendSample(null);
     """)
     assert len(batches) == 2
+
+
+def test_a_slow_upload_is_finished_before_the_page_or_the_server_gives_up():
+    begin = 'session = { session_id: "s", token: "t" };'
+    seconds = run_page("student.js", STUDENT, f"{begin} await sendSample(null); return patience") / 1000
+    sample = 2 * 48_000 * 2 + 35_000  # bytes: the page keeps up to 2 s of sound, plus an image
+    assert seconds > sample * 8 / 95_000  # a line with 95 kbit/s
+    assert seconds + 2 < MAX_GAP  # one lost request is not an outage
 
 
 def test_the_session_list_shows_silence_and_pauses():

@@ -9,7 +9,9 @@ const say = (text) => { $("message").textContent = text; };
 async function api(path, options = {}) {
   const response = await fetch(`/api/sessions/${session.session_id}${path}`, {
     ...options, headers: { Authorization: `Bearer ${session.token}`, ...options.headers },
-    signal: AbortSignal.timeout(15000), // a dead connection must not block the next sample
+    // A dead connection must not block the next sample for ever, but a slow line needs up to
+    // 20 s for one. Stay below MAX_GAP in live.py, after which the server starts over.
+    signal: AbortSignal.timeout(25000),
   });
   if (!response.ok) {
     const error = new Error((await response.json().catch(() => ({}))).message || response.statusText);

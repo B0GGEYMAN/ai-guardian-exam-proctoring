@@ -75,7 +75,7 @@ class FailureLimiter:
     def blocked(self, key: str) -> bool:
         with self._lock:
             times = self._failures.get(key)
-            while times and times[0] < time.time() - self.window:
+            while times and times[0] < time.monotonic() - self.window:
                 times.popleft()
             if times is not None and not times:
                 del self._failures[key]
@@ -83,7 +83,7 @@ class FailureLimiter:
 
     def fail(self, key: str) -> None:
         with self._lock:
-            self._failures[key].append(time.time())
+            self._failures[key].append(time.monotonic())
 
 
 class InMemoryRequest(Request):
@@ -261,10 +261,12 @@ def create_app(settings: Settings | None = None, detector=None, faces=None) -> F
         code = _text(body, "access_code", 64)
         if body.get("consent") is not True:
             abort(400, "consent is required before monitoring can start")
-        key = f"student:{request.remote_addr}"
-        if limiter.blocked(key):
-            abort(429, "too many failed attempts, try again later")
+        # A right code always gets in: it has 64 random bits, so the limit is not what stops
+        # guessing, and an exam room behind one address must not be locked out by one person.
         if not store.check_student(student_id, name, email, code):
+            key = f"student:{request.remote_addr}"
+            if limiter.blocked(key):
+                abort(429, "too many failed attempts from this network, check your details")
             limiter.fail(key)
             abort(403, "details do not match the exam roster")
         session_id, token = store.open_session(student_id)

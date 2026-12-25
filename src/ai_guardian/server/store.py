@@ -8,6 +8,7 @@ import json
 import secrets
 import sqlite3
 import time
+import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -45,6 +46,11 @@ CREATE INDEX IF NOT EXISTS flags_session ON flags(session_id, start_ts);
 def digest(secret: str) -> str:
     """Hash for random, high-entropy secrets (not suitable for human passwords)."""
     return hashlib.sha256(secret.encode()).hexdigest()
+
+
+def plain(text: str) -> str:
+    """Form for comparing names: accents composed, spacing and case ignored."""
+    return " ".join(unicodedata.normalize("NFC", text).split()).casefold()
 
 
 class Store:
@@ -90,8 +96,8 @@ class Store:
         valid = hmac.compare_digest(expected, digest(code))
         return bool(
             valid and rows
-            and rows[0]["name"].casefold() == name.casefold()
-            and rows[0]["email"].casefold() == email.casefold()
+            and plain(rows[0]["name"]) == plain(name)
+            and plain(rows[0]["email"]) == plain(email)
         )
 
     # sessions
@@ -120,13 +126,15 @@ class Store:
             db.execute("UPDATE sessions SET ended_at=? WHERE id=?", (time.time(), session_id))
 
     def sessions(self) -> list[dict]:
+        """Newest 200, running ones first so that old check-ins cannot crowd them out."""
         return self._rows(
             "SELECT s.id, s.student_id, t.name, s.started_at, s.last_seen, s.ended_at, "
             "(SELECT COUNT(*) FROM flags f WHERE f.session_id=s.id) AS flags, "
             "(SELECT COUNT(*) FROM flags f WHERE f.session_id=s.id AND f.review='pending') "
             "AS pending, "
             "(SELECT risk FROM timeline r WHERE r.session_id=s.id ORDER BY ts DESC LIMIT 1) AS risk "
-            "FROM sessions s JOIN students t ON t.id=s.student_id ORDER BY s.started_at DESC LIMIT 200"
+            "FROM sessions s JOIN students t ON t.id=s.student_id "
+            "ORDER BY s.ended_at IS NULL DESC, s.started_at DESC LIMIT 200"
         )
 
     def session_detail(self, session_id: str, points: int = 600) -> dict | None:

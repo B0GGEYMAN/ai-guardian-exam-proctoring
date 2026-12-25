@@ -16,6 +16,7 @@ from ai_guardian.agent import post_events, run_agent
 from ai_guardian.server import Settings, create_app
 from ai_guardian.server import app as app_module
 from ai_guardian.server import live as live_module
+from ai_guardian.server.app import FailureLimiter
 from ai_guardian.server.live import decode_jpeg, jpeg_size
 from ai_guardian.vision import Detection, FaceState
 
@@ -76,6 +77,30 @@ def send(client, session, events=(), frame=None, audio=None, rate=16000):
     return client.post(f"/api/sessions/{session[0]}/sample", data=data, headers=session[1])
 
 
+class Clock:
+    """Stands in for the time module: a wall clock that can jump and a steady one."""
+
+    def __init__(self):
+        self.wall, self.steady = 1_800_000_000.0, 50.0
+
+    def time(self):
+        return self.wall
+
+    def monotonic(self):
+        return self.steady
+
+    def advance(self, seconds):
+        self.wall += seconds
+        self.steady += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(live_module, "time", clock)
+    return clock
+
+
 def test_settings_refuse_weak_token():
     with pytest.raises(ValueError):
         Settings("")
@@ -125,6 +150,41 @@ def test_guessing_is_rate_limited(client):
     assert codes[:10] == [403] * 10 and codes[-1] == 429
 
 
+def test_typos_of_classmates_do_not_lock_a_student_out(client):
+    """A whole exam room can share one address."""
+    code = client.post("/api/proctor/students", json=STUDENT, headers=PROCTOR).json["access_code"]
+    for _ in range(12):
+        client.post("/verify_student", json={**STUDENT, "access_code": "x", "consent": True})
+    good = {**STUDENT, "access_code": code, "consent": True}
+    assert client.post("/verify_student", json=good).status_code == 200
+
+
+def test_setting_the_clock_back_does_not_extend_a_lockout(clock, monkeypatch):
+    monkeypatch.setattr(app_module, "time", clock)
+    limiter = FailureLimiter(limit=1, window=300)
+    limiter.fail("proctor")
+    assert limiter.blocked("proctor")
+    clock.advance(301)
+    clock.wall -= 3600
+    assert not limiter.blocked("proctor")
+
+
+def test_name_may_be_typed_with_combining_accents_or_extra_spaces(client):
+    person = {**STUDENT, "student_name": "Jos\u00e9 da Silva"}
+    code = client.post("/api/proctor/students", json=person, headers=PROCTOR).json["access_code"]
+    typed = {**person, "student_name": "Jose\u0301  da silva", "access_code": code, "consent": True}
+    assert client.post("/verify_student", json=typed).status_code == 200
+
+
+def test_repeated_check_ins_cannot_push_others_off_the_dashboard(client, session, app):
+    store = app.extensions["guardian"]["store"]
+    store.add_student("S-2", "Other", "o@example.edu")
+    for _ in range(205):
+        store.open_session("S-2")
+    shown = client.get("/api/proctor/overview", headers=PROCTOR).json["sessions"]
+    assert session[0] in [s["id"] for s in shown]
+
+
 def test_new_check_in_ends_the_old_session(client, session):
     code = client.post("/api/proctor/students", json=STUDENT, headers=PROCTOR).json["access_code"]
     client.post("/verify_student", json={**STUDENT, "access_code": code, "consent": True})
@@ -149,30 +209,6 @@ def test_phone_leads_to_one_flag_that_can_be_reviewed(client, session, detector)
     assert len(detail["timeline"]) == 16 and detail["flags"][0]["review"] == "dismissed"
     overview = client.get("/api/proctor/overview", headers=PROCTOR).json
     assert overview["sessions"][0]["pending"] == 0 and overview["signals"]["faces"] == "fake"
-
-
-class Clock:
-    """Stands in for the time module: a wall clock that can jump and a steady one."""
-
-    def __init__(self):
-        self.wall, self.steady = 1_800_000_000.0, 50.0
-
-    def time(self):
-        return self.wall
-
-    def monotonic(self):
-        return self.steady
-
-    def advance(self, seconds):
-        self.wall += seconds
-        self.steady += seconds
-
-
-@pytest.fixture
-def clock(monkeypatch):
-    clock = Clock()
-    monkeypatch.setattr(live_module, "time", clock)
-    return clock
 
 
 def send_steps(client, session, clock, count, spacing=0.5):

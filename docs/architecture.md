@@ -93,6 +93,7 @@ temporary file. A session has at most one sample in analysis; a second one gets 
 Security choices: the proctor token comes from the environment and is compared in
 constant time; student codes and session tokens are random and stored only as hashes;
 failed attempts are rate limited per address (behind a reverse proxy, configure the
-forwarded address or all clients share one limit); image dimensions are checked before
+forwarded address or all clients share one limit), but a right student code always gets
+in, so that nobody can lock an exam room out; image dimensions are checked before
 decoding; bearer headers instead of cookies rule out CSRF; a strict content security
 policy allows no inline script.

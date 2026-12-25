@@ -66,6 +66,21 @@ def test_sustained_risk_makes_one_backdated_flag():
     assert flags[0].start == 10 and 20 <= flags[0].end <= 24 and flags[0].label == "phone"
 
 
+@pytest.mark.parametrize("at", [0, 12])
+@pytest.mark.parametrize("odd", [{"tab_hidden": 1}, {"face_known": 1, "face_count": 0}])
+def test_a_second_of_oddness_is_no_flag_even_at_the_start(at, odd):
+    """Early windows repeat the first step, so a dark first webcam image filled a whole window."""
+    features = np.repeat(row(face_known=1)[None], 30, 0)
+    features[at : at + 2] = row(**odd)
+    scores = RuleScorer().predict_proba(feature_windows(features))
+    assert gate(scores, features) == []
+
+
+def test_real_risk_from_the_first_step_is_still_flagged():
+    flags = run([0.95] * 12)
+    assert len(flags) == 1 and flags[0].end == 12
+
+
 def test_hysteresis_bridges_a_short_dip():
     risks = [0.95] * 8 + [0.5] * 2 + [0.95] * 8 + [0.0] * 8
     assert len(ungated(proba(risks), 0.6)) == 2

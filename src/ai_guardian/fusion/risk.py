@@ -15,6 +15,7 @@ import numpy as np
 
 from .. import CLASSES, STEP_SECONDS
 from ..pipeline import FEATURES
+from .windows import WINDOW
 
 _COLUMN = {name: i for i, name in enumerate(FEATURES)}
 
@@ -120,7 +121,10 @@ class RiskEngine:
             raise ValueError("the scorer returned a probability that is not finite")
         self.step_index += 1
         cfg = self.config
-        risk = 1.0 - float(proba[0])
+        # Until the window is full it is padded with copies of the first step. Scale the
+        # risk by the real share, or one odd first image would count as eight.
+        real = min(1.0, (self.step_index + 1) / WINDOW)
+        risk = real * (1.0 - float(proba[0]))
         self.smoothed += cfg.smoothing * (risk - self.smoothed)
         self._over.append(risk >= cfg.threshold)
         self._proba.append(np.asarray(proba))

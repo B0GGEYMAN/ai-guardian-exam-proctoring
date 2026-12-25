@@ -91,25 +91,32 @@ class VoiceActivityDetector:
         self.margin_db, self.max_flatness = margin_db, max_flatness
         self.min_band, self.min_db = min_band, min_db
         self.floor_db: float | None = None
+        self._silent = True  # the last frame carried no signal
 
     def voiced(self, rms_db: np.ndarray, flatness: np.ndarray, band: np.ndarray) -> np.ndarray:
-        # A muted microphone is not a quiet room. Learning from it would sink the floor
-        # and turn ordinary hum into "speech" for a minute after the sound returns.
-        heard = rms_db[rms_db > NO_SIGNAL_DB]
-        if len(heard) == 0:
-            return np.zeros(len(rms_db), bool)
-        quiet = float(np.percentile(heard, 10))
-        if self.floor_db is None:
-            # Cap the first estimate so that starting mid-speech is not "silence".
-            self.floor_db = min(quiet, -40.0)
-        mask = (
-            (rms_db > max(self.floor_db + self.margin_db, self.min_db))
-            & (flatness < self.max_flatness)
-            & (band > self.min_band)
-        )
-        # Fall quickly to a quieter room, rise slowly so that speech stays speech.
-        rate = 0.5 if quiet < self.floor_db else 0.02
-        self.floor_db += rate * (quiet - self.floor_db)
+        silent = rms_db <= NO_SIGNAL_DB
+        gap_begins = (np.diff(silent.astype(int), prepend=int(self._silent)) == 1).any()
+        self._silent = bool(silent[-1])
+        mask = np.zeros(len(rms_db), bool)
+        if not silent.all():
+            quiet = float(np.percentile(rms_db[~silent], 10))
+            if self.floor_db is None:
+                # Cap the first estimate so that starting mid-speech is not "silence".
+                self.floor_db = min(quiet, -40.0)
+            mask = (
+                (rms_db > max(self.floor_db + self.margin_db, self.min_db))
+                & (flatness < self.max_flatness)
+                & (band > self.min_band)
+            )
+            if not silent.any():
+                # Fall quickly to a quieter room, rise slowly so that speech stays speech.
+                rate = 0.5 if quiet < self.floor_db else 0.02
+                self.floor_db += rate * (quiet - self.floor_db)
+        # Exact zeros say nothing about the room. They come from a mute, once, or from a
+        # noise gate, between all words. Each gap therefore pulls the floor down a little:
+        # one mute leaves room hum below it, while a gate soon sinks it far below speech.
+        if gap_begins and self.floor_db is not None:
+            self.floor_db += 0.2 * (self.min_db - self.margin_db - self.floor_db)
         return mask
 
 

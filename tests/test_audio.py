@@ -60,6 +60,32 @@ def test_muted_microphone_does_not_turn_room_hum_into_speech(rng):
     assert max(voiced(hum + rng.normal(0, 0.0003, N)) for _ in range(6)) == 0
 
 
+def voiced_share(signal):
+    vad = VoiceActivityDetector()
+    return np.array([audio_features(x, vad)["audio_voiced"] for x in signal.reshape(-1, N)])
+
+
+@pytest.mark.parametrize("gain", [0.1, 0.05, 0.02])
+@pytest.mark.parametrize("word,gap", [(0.35, 0.25), (1.2, 0.6), (5.0, 0.5)])
+def test_speech_behind_a_noise_gate_stays_speech(gain, word, gap):
+    """A noise gate puts exact zeros between words; the floor must not climb to the words."""
+    t = np.arange(120 * SAMPLE_RATE) / SAMPLE_RATE
+    voice = sum(np.sin(2 * np.pi * 130 * k * t) / k for k in range(1, 12))
+    gated = gain * voice / np.abs(voice).max() * (t % (word + gap) < word)
+    assert voiced_share(gated)[-120:].mean() > 0.4  # the last minute
+
+
+@pytest.mark.parametrize("offset", [0, 2000, 4000, 7000])
+@pytest.mark.parametrize("begin", [0, 10])
+def test_room_hum_is_no_speech_wherever_a_mute_begins(rng, begin, offset):
+    """A mute rarely starts at the edge of a chunk, and some microphones start with zeros."""
+    hum = np.tile(0.004 * (tone(100, 1) + tone(200, 0.7) + tone(300, 0.5)), 120)
+    hum += rng.normal(0, 0.0003, len(hum))
+    start = begin * SAMPLE_RATE + offset
+    hum[start if begin else 0 : start + 2 * SAMPLE_RATE] = 0
+    assert voiced_share(hum).max() == 0
+
+
 def test_wav_is_resampled_and_mixed_down(tmp_path):
     t = np.arange(48000) / 48000
     left = (0.5 * np.sin(2 * np.pi * 440 * t) * 32767).astype(np.int16)

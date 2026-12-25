@@ -4,6 +4,7 @@ import cv2
 import pytest
 
 from ai_guardian.cli import main
+from ai_guardian.server.store import Store
 
 SMALL = ["--sessions", "3", "--steps", "40", "--jobs", "1"]
 
@@ -39,6 +40,25 @@ def test_errors_are_messages_not_tracebacks(tmp_path, capsys, monkeypatch):
     assert main(["demo", str(tmp_path / "missing.mp4")]) == 2
     assert main(["serve"]) == 2
     assert "AI_GUARDIAN_PROCTOR_TOKEN" in capsys.readouterr().err
+
+
+def test_purge_refuses_a_cutoff_in_the_future(tmp_path, capsys):
+    """`--days -30` used to delete every session, running ones included."""
+    path = str(tmp_path / "g.db")
+    store = Store(path)
+    store.add_student("S-1", "Test", "t@example.edu")
+    store.open_session("S-1")
+    for days in ("-30", "nan"):
+        assert main(["purge", "--db", path, f"--days={days}"]) == 2
+    assert len(store.sessions()) == 1
+    assert main(["purge", "--db", path, "--days", "30"]) == 0
+
+
+def test_add_student_refuses_a_name_that_cannot_check_in(tmp_path, capsys):
+    path = str(tmp_path / "g.db")
+    for name in ("", "  ", "x" * 81, "two\nlines"):
+        assert main(["add-student", "S-1", name, "t@example.edu", "--db", path]) == 2
+    assert main(["add-student", "S-1", "Test", "t@example.edu", "--db", path]) == 0
 
 
 def test_cnn_lstm_without_tensorflow_explains(capsys, tmp_path):

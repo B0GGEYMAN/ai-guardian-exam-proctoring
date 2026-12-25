@@ -19,6 +19,7 @@ from ai_guardian.agent import post_events, run_agent
 from ai_guardian.server import Settings, create_app
 from ai_guardian.server import app as app_module
 from ai_guardian.server import live as live_module
+from ai_guardian.server import store as store_module
 from ai_guardian.server.live import decode_jpeg, jpeg_size
 from ai_guardian.server.store import Store, digest
 from ai_guardian.vision import Detection, FaceState
@@ -26,6 +27,7 @@ from ai_guardian.vision import Detection, FaceState
 TOKEN = "test-proctor-token-0123456789"
 PROCTOR = {"Authorization": f"Bearer {TOKEN}"}
 STUDENT = {"student_id": "S-1", "student_name": "Test Student", "student_email": "s1@example.edu"}
+RNG = np.random.default_rng(0)
 
 
 class FakeDetector:
@@ -62,16 +64,21 @@ def client(app):
     return app.test_client()
 
 
-@pytest.fixture
-def session(client):
-    code = client.post("/api/proctor/students", json=STUDENT, headers=PROCTOR).json["access_code"]
-    reply = client.post("/verify_student", json={**STUDENT, "access_code": code, "consent": True})
+def check_in(client, person=STUDENT):
+    code = client.post("/api/proctor/students", json=person, headers=PROCTOR).json["access_code"]
+    reply = client.post("/verify_student", json={**person, "access_code": code, "consent": True})
     assert reply.status_code == 200
     return reply.json["session_id"], {"Authorization": f"Bearer {reply.json['token']}"}
 
 
+@pytest.fixture
+def session(client):
+    return check_in(client)
+
+
 def jpeg(width=160, height=120):
-    image = np.random.default_rng(0).integers(0, 255, (height, width, 3), np.uint8)
+    """A picture unlike the ones before it, as from a live camera."""
+    image = RNG.integers(0, 255, (height, width, 3), np.uint8)
     return cv2.imencode(".jpg", image)[1].tobytes()
 
 
@@ -87,7 +94,7 @@ class Clock:
     """Stands in for the time module: a wall clock that can jump and a steady one."""
 
     def __init__(self):
-        self.wall, self.steady = 1_800_000_000.0, 50.0
+        self.wall, self.steady = time.time(), 50.0
 
     def time(self):
         return self.wall
@@ -104,6 +111,7 @@ class Clock:
 def clock(monkeypatch):
     clock = Clock()
     monkeypatch.setattr(live_module, "time", clock)
+    monkeypatch.setattr(store_module, "time", clock)
     return clock
 
 
@@ -218,8 +226,7 @@ def test_every_session_with_an_open_flag_is_listed(app):
 
 
 def test_new_check_in_ends_the_old_session(client, session):
-    code = client.post("/api/proctor/students", json=STUDENT, headers=PROCTOR).json["access_code"]
-    client.post("/verify_student", json={**STUDENT, "access_code": code, "consent": True})
+    check_in(client)
     assert send(client, session).status_code == 401
 
 
@@ -302,6 +309,72 @@ def test_the_proctor_sees_a_pattern_of_long_pauses(client, session, detector, cl
     assert shown["gaps"] == 5
     events = client.get(f"/api/proctor/sessions/{session[0]}", headers=PROCTOR).json["events"]
     assert [(e["type"], e["detail"]) for e in events] == [("no_samples", "for 31 s")] * 5
+
+
+def not_seen(client, session_id):
+    """(pauses, seconds in total) as the proctor sees them."""
+    rows = client.get("/api/proctor/overview", headers=PROCTOR).json["sessions"]
+    (row,) = [r for r in rows if r["id"] == session_id]
+    return row["gaps"], round(row["unseen"])
+
+
+def test_many_short_pauses_are_added_up(client, session, clock):
+    """20 pauses of 29 s are 580 s in which nobody was seen, and used to leave no trace."""
+    for _ in range(20):
+        send_steps(client, session, clock, 2)
+        send_steps(client, session, clock, 1, spacing=29)
+    assert not_seen(client, session[0]) == (20, 580)
+    assert client.get("/detections", headers=PROCTOR).json == []
+
+
+def test_a_new_check_in_does_not_hide_the_time_away(client, session, clock):
+    send_steps(client, session, clock, 2)
+    client.post(f"/api/sessions/{session[0]}/end", headers=session[1])
+    clock.advance(600)
+    session = check_in(client)
+    send_steps(client, session, clock, 2, spacing=1)
+    assert not_seen(client, session[0]) == (1, 601)
+
+
+def test_a_check_in_for_the_next_exam_starts_from_zero(client, session, clock):
+    send_steps(client, session, clock, 2)
+    clock.advance(7 * 3600)
+    session = check_in(client)
+    send_steps(client, session, clock, 2, spacing=1)
+    assert not_seen(client, session[0]) == (0, 0)
+
+
+@pytest.mark.parametrize("picture", [{}, {"frame": jpeg()}])
+def test_time_without_a_new_picture_is_time_not_seen(client, session, clock, picture):
+    """No picture at all, or the last one again and again from a stopped camera."""
+    def frozen_samples(count):
+        for _ in range(count):
+            clock.advance(0.5)
+            data = {"events": "[]", **{k: (io.BytesIO(v), "f.jpg") for k, v in picture.items()}}
+            path = f"/api/sessions/{session[0]}/sample"
+            assert client.post(path, data=data, headers=session[1]).status_code == 200
+
+    send_steps(client, session, clock, 2)
+    frozen_samples(1)
+    before = client.get(f"/api/proctor/sessions/{session[0]}", headers=PROCTOR).json["last_seen"]
+    frozen_samples(239)
+    detail = client.get(f"/api/proctor/sessions/{session[0]}", headers=PROCTOR).json
+    assert detail["last_seen"] == before  # shown as "not seen for 120 s" while it lasts
+    send_steps(client, session, clock, 1)
+    assert not_seen(client, session[0]) == (1, pytest.approx(120, abs=1))
+
+
+def test_a_stopped_camera_cannot_push_a_session_off_the_dashboard(client, session, app, clock):
+    """Only 200 sessions are listed, and the ones that are running come first."""
+    for _ in range(130):
+        clock.advance(0.5)
+        data = {"events": "[]"}
+        client.post(f"/api/sessions/{session[0]}/sample", data=data, headers=session[1])
+    store = app.extensions["guardian"]["store"]
+    store.add_student("S-2", "Other", "o@example.edu")
+    for _ in range(205):
+        store.open_session("S-2")
+    assert session[0] in [s["id"] for s in store.sessions()]
 
 
 def test_flag_start_is_the_time_of_its_first_step(client, session, detector, clock):

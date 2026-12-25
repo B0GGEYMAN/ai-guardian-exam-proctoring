@@ -37,11 +37,19 @@ CREATE TABLE IF NOT EXISTS flags (
     start_ts REAL NOT NULL, end_ts REAL NOT NULL, label TEXT NOT NULL, confidence REAL NOT NULL,
     reasons TEXT NOT NULL, review TEXT NOT NULL DEFAULT 'pending', note TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS gaps (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    start_ts REAL NOT NULL, end_ts REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS events_session ON events(session_id, ts);
 CREATE INDEX IF NOT EXISTS timeline_session ON timeline(session_id, ts);
 CREATE INDEX IF NOT EXISTS flags_session ON flags(session_id, start_ts);
+CREATE INDEX IF NOT EXISTS gaps_session ON gaps(session_id);
 """
+
+SHORT_GAP = 5.0  # seconds without a new camera picture that are not worth counting
+SAME_EXAM = 6 * 3600.0  # a new check-in within this time continues the same exam
 
 
 def digest(secret: str) -> str:
@@ -109,16 +117,24 @@ class Store:
 
     # sessions
     def open_session(self, student_id: str) -> tuple[str, str]:
-        """End the student's earlier sessions and start one: (id, bearer token)."""
+        """End the student's earlier sessions and start one: (id, bearer token).
+
+        The time since the student was last seen counts on, or ending a session and
+        checking in again would hide it.
+        """
         session_id, token, now = secrets.token_hex(8), secrets.token_urlsafe(32), time.time()
         with self._db() as db:
+            last_seen = db.execute(
+                "SELECT MAX(last_seen) FROM sessions WHERE student_id=? AND last_seen > ?",
+                (student_id, now - SAME_EXAM),
+            ).fetchone()[0]
             db.execute(
                 "UPDATE sessions SET ended_at=? WHERE student_id=? AND ended_at IS NULL",
                 (now, student_id),
             )
             db.execute(
                 "INSERT INTO sessions VALUES (?,?,?,?,?,?,NULL)",
-                (session_id, student_id, digest(token), now, now, now),
+                (session_id, student_id, digest(token), now, now, last_seen or now),
             )
         return session_id, token
 
@@ -133,20 +149,24 @@ class Store:
             db.execute("UPDATE sessions SET ended_at=? WHERE id=?", (time.time(), session_id))
 
     def sessions(self) -> list[dict]:
-        """Sessions seen in the last minute, then all with a flag to review, then the newest.
+        """Sessions running in the last minute, then all with a flag to review, then the newest.
 
-        Closing the tab does not end a session, so "not ended" does not mean "running".
+        Closing the tab does not end a session, so "not ended" does not mean "running". A
+        session whose camera has stopped still runs: it is not seen, but it has new scores.
         """
         return self._rows(
             "SELECT s.id, s.student_id, t.name, s.started_at, s.last_seen, s.ended_at, "
             "(SELECT COUNT(*) FROM flags f WHERE f.session_id=s.id) AS flags, "
             "(SELECT COUNT(*) FROM flags f WHERE f.session_id=s.id AND f.review='pending') "
             "AS pending, "
-            "(SELECT COUNT(*) FROM events e WHERE e.session_id=s.id AND e.type='no_samples') "
-            "AS gaps, "
+            "(SELECT COUNT(*) FROM gaps g WHERE g.session_id=s.id) AS gaps, "
+            "(SELECT COALESCE(SUM(end_ts - start_ts), 0) FROM gaps g WHERE g.session_id=s.id) "
+            "AS unseen, "
             "(SELECT risk FROM timeline r WHERE r.session_id=s.id ORDER BY ts DESC LIMIT 1) AS risk "
             "FROM sessions s JOIN students t ON t.id=s.student_id "
-            "ORDER BY s.ended_at IS NULL AND s.last_seen > ? DESC, pending > 0 DESC, "
+            "ORDER BY s.ended_at IS NULL AND MAX(s.last_seen, COALESCE("
+            "(SELECT MAX(ts) FROM timeline r WHERE r.session_id=s.id), 0)) > ? DESC, "
+            "pending > 0 DESC, "
             "s.started_at DESC LIMIT 200 + "
             "(SELECT COUNT(DISTINCT session_id) FROM flags WHERE review='pending')",
             time.time() - 60,
@@ -199,13 +219,20 @@ class Store:
             session_id, limit,
         )
 
-    def add_point(self, session_id: str, ts: float, risk: float, label: str) -> None:
+    def add_point(self, session_id: str, ts: float, risk: float, label: str,
+                  new_picture: bool) -> None:
+        """Store one score. Only a new camera picture counts as having seen the student."""
         with self._db() as db:
             db.execute(
                 "INSERT INTO timeline (session_id, ts, risk, label) VALUES (?,?,?,?)",
                 (session_id, ts, risk, label),
             )
-            db.execute("UPDATE sessions SET last_seen=? WHERE id=?", (ts, session_id))
+            if new_picture:
+                db.execute(
+                    "INSERT INTO gaps SELECT id, last_seen, ?1 FROM sessions "
+                    "WHERE id=?2 AND ?1 - last_seen > ?3", (ts, session_id, SHORT_GAP),
+                )
+                db.execute("UPDATE sessions SET last_seen=? WHERE id=?", (ts, session_id))
 
     # flags
     def add_flag(self, session_id: str, start: float, end: float, label: str, confidence: float,

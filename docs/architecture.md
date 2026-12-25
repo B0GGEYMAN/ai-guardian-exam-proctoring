@@ -67,9 +67,22 @@ raising a flag, but finds fewer incidents that are already under way at the star
    if that is higher).
 
 The live server starts this evidence afresh after 30 s without a sample, so that a flag
-never spans a network outage. Such a pause is no evidence of cheating, but somebody could
-make pauses on purpose to keep evidence from adding up. Each one is therefore listed among
-the session's events ("no samples for 45 s") and counted in the proctor's session list.
+never spans a network outage. Each such pause is listed among the session's events
+("no samples for 45 s").
+
+## Time not seen
+
+Somebody could pause the camera on purpose to do something unseen. The server therefore
+remembers when each student was last seen, which means the last **new** camera picture. A
+sample without a picture does not count, and neither does one with exactly the same picture
+as before: a live camera has noise, so only a stopped one repeats itself. Every gap of more
+than 5 s is stored, and the proctor's session list shows the total, such as "not seen 590 s
+in 20 pauses". A student who ends the session and checks in again within 6 hours does not
+start from zero: the time in between counts too.
+
+This total is never a flag and never changes a score, because an honest student on a weak
+connection looks the same: a slow line needs up to 20 s for one sample. A covered camera or
+a completely dark room also counts as not seen.
 
 Each flag carries reasons built from the raw features, such as "phone-like object in
 5 of 6 steps (best confidence 0.81)", so that a proctor can check the claim.

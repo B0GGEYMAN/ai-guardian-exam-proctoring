@@ -129,13 +129,16 @@ def test_a_slow_upload_is_finished_before_the_page_or_the_server_gives_up():
     assert seconds + 2 < MAX_GAP  # one lost request is not an outage
 
 
-def test_the_session_list_shows_silence_and_pauses():
+def test_the_session_list_shows_the_time_not_seen():
     texts = run_page("proctor.js", PROCTOR, """
-        const at = (values) => status({ last_seen: 100, ended_at: null, gaps: 0, ...values }, 102);
-        return [at({}), at({ gaps: 2 }), at({ last_seen: 60 }), at({ ended_at: 101 }), at({ ended_at: 700 })];
+        const at = (values) => status({ last_seen: 100, ended_at: null, gaps: 0, unseen: 0, ...values }, 102);
+        return [at({}), at({ gaps: 20, unseen: 589.7 }), at({ last_seen: 60, gaps: 1, unseen: 7 }),
+          at({ ended_at: 101 }), at({ ended_at: 700 })];
     """)
     assert texts == [
-        "live", "live, 2 long pauses", "no signal for 42 s", "ended", "ended 600 s after the last sample",
+        "live", "live, not seen 590 s in 20 pauses",
+        "no new picture for 42 s, not seen 7 s in 1 pause",
+        "ended", "ended 600 s after the last picture",
     ]
 
 

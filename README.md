@@ -44,14 +44,13 @@ ai-guardian benchmark                     # KRCDS vs full search
 Run the web app:
 
 ```bash
-export AI_GUARDIAN_PROCTOR_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
-echo "$AI_GUARDIAN_PROCTOR_TOKEN"         # you need it to open the dashboard
+ai-guardian token                         # prints the proctor token once
 ai-guardian serve
 ```
 
-Open <http://127.0.0.1:5000/proctor>, add a student, and note the access code. The
-student checks in at <http://127.0.0.1:5000/>. In PowerShell, set the variable with
-`$env:AI_GUARDIAN_PROCTOR_TOKEN = "..."`.
+Open <http://127.0.0.1:5000/proctor> with that token, add a student, and note the access
+code. The student checks in at <http://127.0.0.1:5000/>. Only a hash of the token is kept.
+If you lose it, run `ai-guardian token` again: the new token replaces the old one at once.
 
 ### Real video
 
@@ -82,7 +81,6 @@ ai-guardian evaluate models/cnn_lstm.keras
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `AI_GUARDIAN_PROCTOR_TOKEN` | none, required | at least 16 characters |
 | `AI_GUARDIAN_YOLO` | off | YOLO weights, e.g. `yolov8n.pt` |
 | `AI_GUARDIAN_MODEL` | rules | `.joblib` or `.keras` file (load only files you trust) |
 | `AI_GUARDIAN_RETENTION_DAYS` | 30 | older records are deleted while the server is in use |

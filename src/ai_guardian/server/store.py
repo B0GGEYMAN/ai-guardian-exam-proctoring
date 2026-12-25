@@ -237,6 +237,22 @@ class Store:
             ).rowcount > 0
 
     # settings
+    def new_proctor_token(self) -> str:
+        """Replace the proctor token; return the new one (stored hashed)."""
+        token = secrets.token_urlsafe(32)
+        with self._db() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO settings VALUES ('proctor_token', ?)", (digest(token),)
+            )
+        return token
+
+    def has_proctor_token(self) -> bool:
+        return bool(self._rows("SELECT 1 FROM settings WHERE key='proctor_token'"))
+
+    def check_proctor_token(self, token: str) -> bool:
+        rows = self._rows("SELECT value FROM settings WHERE key='proctor_token'")
+        return bool(rows) and hmac.compare_digest(rows[0]["value"], digest(token))
+
     def threshold(self, default: float) -> float:
         rows = self._rows("SELECT value FROM settings WHERE key='threshold'")
         return float(rows[0]["value"]) if rows else default

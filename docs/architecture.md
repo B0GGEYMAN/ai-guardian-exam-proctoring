@@ -96,10 +96,10 @@ All events are scored, but at most 300 a minute are stored per session; the proc
 | `GET /api/proctor/overview`, `GET, DELETE /api/proctor/sessions/<id>` | proctor | live view, deletion |
 | `POST /api/proctor/students`, `POST /api/proctor/flags/<id>/review` | proctor | roster, review decision |
 
-Security choices: the proctor token comes from the environment and is compared in
-constant time; student codes and session tokens are random and stored only as hashes;
-failed attempts are rate limited per address (behind a reverse proxy, configure the
-forwarded address or all clients share one limit), but a right student code always gets
-in, so that nobody can lock an exam room out; image dimensions are checked before
+Security choices: the proctor token (`ai-guardian token`), student codes and session tokens
+are random, never chosen by a person, stored only as hashes and compared in constant time.
+They have 64 random bits or more, so guessing is hopeless without a limit on attempts, and
+there is none: it would only let somebody lock the proctor or an exam room out. The server
+does not start without a proctor token. Image dimensions are checked before
 decoding; bearer headers instead of cookies rule out CSRF; a strict content security
 policy allows no inline script.

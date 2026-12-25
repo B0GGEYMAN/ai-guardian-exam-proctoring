@@ -36,7 +36,7 @@ async function attempt(action) {
     say("");
   } catch (error) {
     say(error.message);
-    if (error.status === 401 || error.status === 429) {
+    if (error.status === 401) {
       clearInterval(timer);
       sessionStorage.removeItem("proctorToken");
       $("dashboard").hidden = true;

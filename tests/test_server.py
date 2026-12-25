@@ -19,9 +19,8 @@ from ai_guardian.agent import post_events, run_agent
 from ai_guardian.server import Settings, create_app
 from ai_guardian.server import app as app_module
 from ai_guardian.server import live as live_module
-from ai_guardian.server.app import FailureLimiter
 from ai_guardian.server.live import decode_jpeg, jpeg_size
-from ai_guardian.server.store import Store
+from ai_guardian.server.store import Store, digest
 from ai_guardian.vision import Detection, FaceState
 
 TOKEN = "test-proctor-token-0123456789"
@@ -52,7 +51,10 @@ def detector():
 @pytest.fixture
 def app(tmp_path, detector, monkeypatch):
     monkeypatch.setattr(live_module, "MIN_INTERVAL", 0.0)
-    return create_app(Settings(TOKEN, str(tmp_path / "t.db")), detector, FakeFaces())
+    path = str(tmp_path / "t.db")
+    with Store(path)._db() as db:
+        db.execute("INSERT INTO settings VALUES ('proctor_token', ?)", (digest(TOKEN),))
+    return create_app(Settings(path), detector, FakeFaces())
 
 
 @pytest.fixture
@@ -105,11 +107,26 @@ def clock(monkeypatch):
     return clock
 
 
-def test_settings_refuse_weak_token():
-    with pytest.raises(ValueError):
-        Settings("")
-    with pytest.raises(ValueError):
-        Settings("short")
+def test_nobody_can_choose_a_guessable_proctor_token(tmp_path, monkeypatch):
+    """Sixteen times "a" used to be accepted."""
+    monkeypatch.setenv("AI_GUARDIAN_PROCTOR_TOKEN", "a" * 16)
+    monkeypatch.setenv("AI_GUARDIAN_DB", str(tmp_path / "new.db"))
+    with pytest.raises(ValueError, match="ai-guardian token"):
+        create_app()
+
+
+def test_wrong_tokens_do_not_lock_the_proctor_out(client):
+    wrong = {"Authorization": "Bearer " + "a" * 16}
+    for _ in range(12):
+        assert client.get("/api/proctor/overview", headers=wrong).status_code == 401
+    assert client.get("/api/proctor/overview", headers=PROCTOR).status_code == 200
+
+
+def test_a_new_proctor_token_replaces_the_old_one_at_once(client, app):
+    new = app.extensions["guardian"]["store"].new_proctor_token()
+    assert client.get("/api/proctor/overview", headers=PROCTOR).status_code == 401
+    headers = {"Authorization": f"Bearer {new}"}
+    assert client.get("/api/proctor/overview", headers=headers).status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -148,12 +165,6 @@ def test_verification(client):
     assert client.post("/verify_student", json=good).status_code == 200
 
 
-def test_guessing_is_rate_limited(client):
-    bad = {**STUDENT, "access_code": "x", "consent": True}
-    codes = [client.post("/verify_student", json=bad).status_code for _ in range(12)]
-    assert codes[:10] == [403] * 10 and codes[-1] == 429
-
-
 def test_typos_of_classmates_do_not_lock_a_student_out(client):
     """A whole exam room can share one address."""
     code = client.post("/api/proctor/students", json=STUDENT, headers=PROCTOR).json["access_code"]
@@ -161,16 +172,6 @@ def test_typos_of_classmates_do_not_lock_a_student_out(client):
         client.post("/verify_student", json={**STUDENT, "access_code": "x", "consent": True})
     good = {**STUDENT, "access_code": code, "consent": True}
     assert client.post("/verify_student", json=good).status_code == 200
-
-
-def test_setting_the_clock_back_does_not_extend_a_lockout(clock, monkeypatch):
-    monkeypatch.setattr(app_module, "time", clock)
-    limiter = FailureLimiter(limit=1, window=300)
-    limiter.fail("proctor")
-    assert limiter.blocked("proctor")
-    clock.advance(301)
-    clock.wall -= 3600
-    assert not limiter.blocked("proctor")
 
 
 def test_name_may_be_typed_with_combining_accents_or_extra_spaces(client):
@@ -599,7 +600,7 @@ def test_a_database_whose_mode_cannot_change_still_opens(tmp_path, monkeypatch):
 
 def test_secrets_are_not_stored_in_clear(session, app):
     content = "".join(
-        str(tuple(r)) for t in ("students", "sessions")
+        str(tuple(r.values())) for t in ("students", "sessions", "settings")
         for r in app.extensions["guardian"]["store"]._rows(f"SELECT * FROM {t}")
     )
     assert session[1]["Authorization"].split()[1] not in content and TOKEN not in content

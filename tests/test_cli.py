@@ -78,10 +78,21 @@ def test_demo_flags_something_in_synthetic_data(capsys):
 
 
 def test_errors_are_messages_not_tracebacks(tmp_path, capsys, monkeypatch):
-    monkeypatch.delenv("AI_GUARDIAN_PROCTOR_TOKEN", raising=False)
+    monkeypatch.setenv("AI_GUARDIAN_DB", str(tmp_path / "g.db"))
     assert main(["demo", str(tmp_path / "missing.mp4")]) == 2
     assert main(["serve"]) == 2
-    assert "AI_GUARDIAN_PROCTOR_TOKEN" in capsys.readouterr().err
+    assert "ai-guardian token" in capsys.readouterr().err
+
+
+def test_the_token_command_makes_a_token_that_the_server_accepts(tmp_path, capsys):
+    path = str(tmp_path / "g.db")
+    tokens = []
+    for _ in range(2):
+        assert main(["token", "--db", path]) == 0
+        tokens.append(capsys.readouterr().out.split()[-1])
+    store = Store(path)
+    assert [store.check_proctor_token(t) for t in tokens] == [False, True]
+    assert tokens[1] not in str(store._rows("SELECT * FROM settings"))
 
 
 def test_purge_refuses_a_cutoff_in_the_future(tmp_path, capsys):

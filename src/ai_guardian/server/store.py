@@ -5,11 +5,12 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import secrets
 import sqlite3
 import time
 import unicodedata
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 SCHEMA = """
@@ -57,8 +58,12 @@ class Store:
     def __init__(self, path: str | Path):
         self.path = str(path)
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        # Create it readable by the owner only; SQLite gives its side files the same mode.
+        # Readable by the owner only; SQLite gives new side files the same mode. The mode of
+        # a file made by an older version, or beside it, has to be changed.
         Path(path).touch(mode=0o600)
+        for name in (self.path, f"{self.path}-wal", f"{self.path}-shm"):
+            with suppress(OSError):  # no such file, not ours, or a disk without modes
+                os.chmod(name, 0o600)
         with self._db() as db:
             db.execute("PRAGMA journal_mode = WAL")
             db.executescript(SCHEMA)

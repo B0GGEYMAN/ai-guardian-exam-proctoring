@@ -21,6 +21,7 @@ from ai_guardian.server import app as app_module
 from ai_guardian.server import live as live_module
 from ai_guardian.server.app import FailureLimiter
 from ai_guardian.server.live import decode_jpeg, jpeg_size
+from ai_guardian.server.store import Store
 from ai_guardian.vision import Detection, FaceState
 
 TOKEN = "test-proctor-token-0123456789"
@@ -569,6 +570,31 @@ def test_other_users_of_the_machine_cannot_read_the_database(app, session):
     for name in (path, path + "-wal"):
         if os.path.exists(name):
             assert os.stat(name).st_mode & 0o077 == 0
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_an_older_database_is_closed_to_other_users(tmp_path):
+    path = tmp_path / "old.db"
+    Store(path).add_student("S-1", "Test", "t@example.edu")
+    reader = sqlite3.connect(path)  # as long as somebody reads, SQLite keeps its side files
+    try:
+        reader.execute("SELECT * FROM students").fetchall()
+        files = sorted(tmp_path.iterdir())
+        assert [f.name for f in files] == ["old.db", "old.db-shm", "old.db-wal"]
+        for file in files:
+            file.chmod(0o644)
+        Store(path)
+        assert [oct(f.stat().st_mode & 0o777) for f in files] == ["0o600"] * 3
+    finally:
+        reader.close()
+
+
+def test_a_database_whose_mode_cannot_change_still_opens(tmp_path, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise PermissionError("not the owner")
+
+    monkeypatch.setattr(os, "chmod", refuse)
+    assert Store(tmp_path / "shared.db").sessions() == []
 
 
 def test_secrets_are_not_stored_in_clear(session, app):

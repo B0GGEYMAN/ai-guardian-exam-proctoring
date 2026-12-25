@@ -40,8 +40,13 @@ flowchart LR
 The paper names KRCDS and DBS-KM; the details above are **our formulation** of those
 ideas, not a transcription of the paper's algorithms.
 
-A signal that is missing (no face model, no screen sharing) gets a neutral value.
-`face_known = 0` tells the scorers that faces are unknown rather than absent.
+A signal that is missing (no face model, no microphone, no screen sharing) gets a neutral
+value. `face_known = 0` tells the scorers that faces are unknown rather than absent. There
+is no such column for sound: silence and a missing microphone look the same. The rules then
+see no speech and nothing else changes. A trained model may become less sensitive when it
+has only seen sessions with sound: with the sound removed from 12 synthetic sessions, the
+random forest raised 5 flags instead of 26. The proctor therefore sees a "no microphone"
+event.
 
 ## Model inputs
 

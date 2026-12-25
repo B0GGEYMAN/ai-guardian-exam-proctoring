@@ -57,6 +57,11 @@ def digest(secret: str) -> str:
     return hashlib.sha256(secret.encode()).hexdigest()
 
 
+def plain_code(text: str) -> str:
+    """Access code without the spaces, hyphens and capitals that people add when they type."""
+    return "".join(c for c in text.lower() if c.isalnum())
+
+
 def plain(text: str) -> str:
     """Form for comparing names: accents composed, spacing and case ignored."""
     return " ".join(unicodedata.normalize("NFC", text).split()).casefold()
@@ -108,7 +113,7 @@ class Store:
     def check_student(self, student_id: str, name: str, email: str, code: str) -> bool:
         rows = self._rows("SELECT * FROM students WHERE id=?", student_id)
         expected = rows[0]["code_hash"] if rows else digest("")
-        valid = hmac.compare_digest(expected, digest(code))
+        valid = hmac.compare_digest(expected, digest(plain_code(code)))
         return bool(
             valid and rows
             and plain(rows[0]["name"]) == plain(name)

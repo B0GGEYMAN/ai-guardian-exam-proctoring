@@ -49,7 +49,8 @@ ai-guardian serve
 ```
 
 Open <http://127.0.0.1:5000/proctor> with that token, add a student, and note the access
-code. The student checks in at <http://127.0.0.1:5000/>. Only a hash of the token is kept.
+code. The student checks in at <http://127.0.0.1:5000/>; capitals, spaces and hyphens in
+the code do not matter, and a laptop without a microphone will do. Only a hash of the token is kept.
 If you lose it, run `ai-guardian token` again: the new token replaces the old one at once.
 
 ### Real video

@@ -173,6 +173,16 @@ def test_verification(client):
     assert client.post("/verify_student", json=good).status_code == 200
 
 
+def test_access_codes_may_be_typed_in_groups_or_capitals(client):
+    code = client.post("/api/proctor/students", json=STUDENT, headers=PROCTOR).json["access_code"]
+    grouped = f" {code[:4]}-{code[4:8]} {code[8:12]}\u2013{code[12:]}".upper()
+    typed = {**STUDENT, "access_code": grouped, "consent": True}
+    assert client.post("/verify_student", json=typed).status_code == 200
+    for wrong in (code[:-1], "", "- -"):
+        reply = client.post("/verify_student", json={**typed, "access_code": wrong})
+        assert reply.status_code in (400, 403)
+
+
 def test_typos_of_classmates_do_not_lock_a_student_out(client):
     """A whole exam room can share one address."""
     code = client.post("/api/proctor/students", json=STUDENT, headers=PROCTOR).json["access_code"]
@@ -429,6 +439,15 @@ def test_events_are_logged_and_drive_risk(client, session):
         send(client, session)
     assert client.get("/detections", headers=PROCTOR).json[0]["label"] == "app_switch"
     assert client.get(path, headers=session[1]).json[0]["detail"] == "anydesk"
+
+
+def test_a_missing_microphone_is_listed_and_does_not_change_the_score(client, session):
+    assert send(client, session, events=["no_microphone"]).status_code == 200
+    for _ in range(12):
+        assert send(client, session).status_code == 200
+    detail = client.get(f"/api/proctor/sessions/{session[0]}", headers=PROCTOR).json
+    assert [e["type"] for e in detail["events"]] == ["no_microphone"]
+    assert {p["risk"] for p in detail["timeline"]} == {0} and detail["flags"] == []
 
 
 def test_events_sent_again_after_a_lost_reply_count_once(client, session):

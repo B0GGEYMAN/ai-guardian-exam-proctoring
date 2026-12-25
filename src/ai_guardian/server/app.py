@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 STUDENT_ID = re.compile(r"[A-Za-z0-9_-]{1,32}")
 EMAIL = re.compile(r"[^@\s]{1,64}@[^@\s]{1,185}\.[^@\s.]{2,63}")
 REVIEWS = ("pending", "confirmed", "dismissed")
+EVENTS = (*EVENT_TYPES, "no_microphone")  # the last one is only listed, never scored
 
 
 @dataclass(frozen=True)
@@ -97,7 +98,7 @@ def _parse_events(raw) -> list[Event]:
         abort(400, "events must be a list of at most 50 items")
     events = []
     for item in raw:
-        if not isinstance(item, dict) or item.get("type") not in EVENT_TYPES:
+        if not isinstance(item, dict) or item.get("type") not in EVENTS:
             abort(400, "unknown event type")
         number = item.get("number")
         if number is not None and (type(number) is not int or number < 1):

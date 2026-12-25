@@ -27,14 +27,38 @@ const video = () => {
   return { ...element(), track, srcObject: { getVideoTracks: () => [track] } };
 };
 made.preview = video();
+// Reads the form as the browser would: the fields that the student has filled in.
+class Form extends FormData {
+  constructor(form) { super(); for (const [k, v] of Object.entries(form ?? {})) this.set(k, v); }
+}
+const media = (kinds) => ({ getVideoTracks: () => [{ readyState: "live" }],
+  getAudioTracks: () => kinds.includes("audio") ? [{}] : [], getTracks: () => [] });
+class Sound {
+  audioWorklet = { addModule: async () => {} };
+  createMediaStreamSource(stream) {
+    if (!stream.getAudioTracks().length) throw new Error("no audio track"); // as browsers do
+    return { connect() {} };
+  }
+}
+made.studentForm = { addEventListener: (_, start) => { page.start = start; } };
 const page = {
-  FormData, clearInterval, received, video, wait: (ms) => new Promise((done) => setTimeout(done, ms)),
+  clearInterval, setInterval() {}, received, video, checkIns: 0, microphone: true,
+  FormData: Form, AudioContext: Sound, AudioWorkletNode: class { port = {}; },
+  navigator: { mediaDevices: { getUserMedia: async (wanted) => {
+    if (wanted.audio && !page.microphone) throw new Error("Requested device not found");
+    return media(Object.keys(wanted));
+  } } }, wait: (ms) => new Promise((done) => setTimeout(done, ms)),
   online: true, hang: false, refuse: 0,
-  // Speeds the clock up.
-  AbortSignal: { timeout: (ms) => { page.patience = ms; return AbortSignal.timeout(ms / 1000); } },
+  // Speeds the clock up. An old browser has no AbortSignal.timeout.
+  AbortSignal: {}, AbortController, clearTimeout,
+  setTimeout: (action, ms) => { page.patience = ms; return setTimeout(action, ms / 1000); },
   window: element(),
   document: { ...element(), getElementById: (id) => made[id] ??= element(), createElement: element },
   fetch: async (url, { body, signal }) => {
+    if (url === "/verify_student") {
+      page.checkIns++;
+      return { ok: true, json: async () => ({ session_id: "s", token: "t" }) };
+    }
     received.push(JSON.parse(body.get("events")));
     if (page.hang) await new Promise((_, fail) => signal?.addEventListener("abort", fail));
     if (!page.online) throw new Error("network down");
@@ -124,6 +148,18 @@ def test_a_request_that_never_ends_does_not_stop_the_monitoring():
         await sendSample();
     """)
     assert len(batches) == 2
+
+
+@pytest.mark.parametrize("microphone", [True, False])
+def test_a_laptop_without_a_microphone_can_check_in(microphone):
+    check_ins, batches = run_page("student.js", STUDENT, f"""
+        microphone = {json.dumps(microphone)};
+        await start({{ preventDefault() {{}}, target: {{ consent: "on" }} }});
+        await sendSample();
+        return [checkIns, received];
+    """)
+    assert check_ins == 1
+    assert [e["type"] for e in batches[0]] == ([] if microphone else ["no_microphone"])
 
 
 def test_a_slow_upload_is_finished_before_the_page_or_the_server_gives_up():

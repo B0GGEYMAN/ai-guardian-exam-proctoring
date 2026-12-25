@@ -1,5 +1,8 @@
 const $ = (id) => document.getElementById(id);
 const STEP_MS = 500, MAX_QUEUE = 50;
+// A dead connection must not block the next sample for ever, but a slow line needs up to
+// 20 s for one. Stay below MAX_GAP in live.py, after which the server starts over.
+const PATIENCE_MS = 25000;
 let session = null, busy = false, timer = null, audioContext = null, screenVideo = null;
 let queue = [], eventNumber = 0, pcm = [], pcmLength = 0;
 const streams = [];
@@ -7,18 +10,22 @@ const streams = [];
 const say = (text) => { $("message").textContent = text; };
 
 async function api(path, options = {}) {
-  const response = await fetch(`/api/sessions/${session.session_id}${path}`, {
-    ...options, headers: { Authorization: `Bearer ${session.token}`, ...options.headers },
-    // A dead connection must not block the next sample for ever, but a slow line needs up to
-    // 20 s for one. Stay below MAX_GAP in live.py, after which the server starts over.
-    signal: AbortSignal.timeout(25000),
-  });
-  if (!response.ok) {
-    const error = new Error((await response.json().catch(() => ({}))).message || response.statusText);
-    error.status = response.status;
-    throw error;
+  const request = new AbortController(); // browsers from before 2022 lack AbortSignal.timeout
+  const timeout = setTimeout(() => request.abort(new Error("no answer")), PATIENCE_MS);
+  try {
+    const response = await fetch(`/api/sessions/${session.session_id}${path}`, {
+      ...options, headers: { Authorization: `Bearer ${session.token}`, ...options.headers },
+      signal: request.signal,
+    });
+    if (!response.ok) {
+      const error = new Error((await response.json().catch(() => ({}))).message || response.statusText);
+      error.status = response.status;
+      throw error;
+    }
+    return await response.json();
+  } finally {
+    clearTimeout(timeout);
   }
-  return response.json();
 }
 
 function log(type) {
@@ -36,6 +43,12 @@ window.addEventListener("focus", () => log("focus"));
 document.addEventListener("paste", () => log("paste"));
 document.addEventListener("fullscreenchange", () =>
   log(document.fullscreenElement ? "fullscreen_enter" : "fullscreen_exit"));
+
+// An exam does not need sound, so a laptop without a microphone can take part.
+function openCamera() {
+  const devices = navigator.mediaDevices, video = { width: 640, height: 480 };
+  return devices.getUserMedia({ video, audio: true }).catch(() => devices.getUserMedia({ video }));
+}
 
 async function startAudio(stream) {
   audioContext = new AudioContext();
@@ -123,9 +136,7 @@ $("studentForm").addEventListener("submit", async (event) => {
   const shareScreen = Boolean(fields.share_screen);
   try {
     // Ask for devices first, so that no session exists without a working camera.
-    const camera = await navigator.mediaDevices.getUserMedia({
-      video: { width: 640, height: 480 }, audio: true,
-    });
+    const camera = await openCamera();
     streams.push(camera);
     screenVideo = null;
     if (shareScreen) {
@@ -144,7 +155,7 @@ $("studentForm").addEventListener("submit", async (event) => {
     $("preview").srcObject = camera;
     $("checkin").hidden = true;
     $("exam").hidden = false;
-    await startAudio(camera);
+    await startAudio(camera).catch(() => log("no_microphone")); // fails when there is no sound track
     timer = setInterval(sendSample, STEP_MS);
   } catch (error) {
     if (session) await api("/end", { method: "POST" }).catch(() => {});

@@ -86,6 +86,54 @@ How to read this:
 - Without the simulated detector columns, macro F1 falls from 0.780 to 0.618, so the
   headline depends heavily on how good the real detectors are.
 
+## What the start-up rule costs
+
+In a session's first 7 steps the window is padded with copies of the first step, so the gate
+scales the risk down by the real share of the window. That removes false flags at the start,
+but it also hides real incidents there. The tables on this page **cannot show that cost**:
+no synthetic incident begins before step 9. They only show the benefit, one false flag less in
+five of the rules' rows in repeat 0. The "ungated" rows do not use the scaling, so the gate gets
+the credit for it.
+
+To measure the cost, each test session of repeat 0 was cut so that it begins exactly at an
+incident, once for each of the 71 incidents (threshold 0.60, full gate):
+
+| incidents found when the session begins with one | without the scaling | with it (current) |
+|---|---|---|
+| rules | 0.972 | 0.915 |
+| random forest baseline | 0.775 | 0.676 |
+
+A risk of 1.0 from the first step on is flagged at step 8 (4 s) instead of step 4 (2 s), and the
+flag begins 2 s into the session instead of at its start. The live server applies the same rule
+again after every pause of more than 30 s. The CNN-LSTM was not measured.
+
+<details><summary>Code</summary>
+
+```python
+from ai_guardian.fusion import risk
+from ai_guardian.fusion.model import predict_session
+from ai_guardian.fusion.scorers import load_scorer
+from ai_guardian.sessions import SessionData, label_runs
+from ai_guardian.synthetic import synthetic_dataset
+
+cuts = [
+    SessionData("cut", s.features[start:], s.frames[start:], s.labels[start:])
+    for s in synthetic_dataset(30, seed=1000)
+    for start, _ in label_runs(s.labels > 0) if s.labels[start]
+]
+for model in (None, "models/baseline.joblib"):
+    scorer = load_scorer(model)
+    for risk.WINDOW in (1, 8):  # 1 switches the scaling off
+        found = 0
+        for cut in cuts:
+            _, end = label_runs(cut.labels > 0)[0]
+            flags = risk.gate(predict_session(scorer, cut), cut.features)
+            found += any(flag.start < end for flag in flags)
+        print(scorer.name, risk.WINDOW, f"{found / len(cuts):.3f} of {len(cuts)}")
+```
+
+</details>
+
 ## Full tables, repeat 0
 
 ### Rules (no training)

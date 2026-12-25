@@ -57,7 +57,9 @@ maximum and last value of each feature, and no images.
 ## From scores to flags
 
 Risk is `1 - P(normal)`. For the first 7 steps it is scaled by the real share of the
-window, which is still padded with copies of step one. `fusion/risk.py` then applies:
+window, which is still padded with copies of step one. This keeps one odd first image from
+raising a flag, but finds fewer incidents that are already under way at the start
+([measured](results.md#what-the-start-up-rule-costs)). `fusion/risk.py` then applies:
 
 1. **Smoothing:** an exponential moving average (newest step weighs 0.45).
 2. **Persistence:** at least 4 of the last 6 steps must be over the threshold.

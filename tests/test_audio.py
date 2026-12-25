@@ -97,6 +97,8 @@ def test_wav_is_resampled_and_mixed_down(tmp_path):
 def test_damaged_samples_do_not_deafen_the_detector(rng):
     vad = VoiceActivityDetector()
     damaged = np.array([np.nan, np.inf, -np.inf] * 3000, np.float32)
+    for rate in (SAMPLE_RATE, 48_000):  # resampling would spread one NaN over its neighbours
+        assert np.isfinite(to_mono_16k(damaged, rate)).all()
     audio_features(to_mono_16k(damaged, SAMPLE_RATE), vad)
     speech = [audio_features(0.08 * _speech(N, 130, i * N, rng), vad)["audio_voiced"] for i in range(8)]
     assert np.mean(speech) > 0.25

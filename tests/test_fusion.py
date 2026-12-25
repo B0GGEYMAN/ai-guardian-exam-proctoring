@@ -89,6 +89,14 @@ def test_threshold_change_applies_to_next_steps():
     assert any(opened)
 
 
+def test_a_broken_score_is_refused_and_leaves_no_trace():
+    engine = RiskEngine()
+    with pytest.raises(ValueError, match="finite"):
+        engine.update(np.full(len(CLASSES), np.nan), NEUTRAL)
+    opened = [engine.update(p, NEUTRAL) for p in proba([0.95] * 12)]
+    assert any(opened) and np.isfinite(engine.smoothed)
+
+
 def test_config_validation():
     for bad in ({"threshold": 0}, {"smoothing": 0}, {"persistence": 7, "span": 6}):
         with pytest.raises(ValueError):

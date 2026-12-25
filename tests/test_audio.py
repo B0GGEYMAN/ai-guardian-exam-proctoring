@@ -56,6 +56,14 @@ def test_wav_is_resampled_and_mixed_down(tmp_path):
     assert len(signal) == SAMPLE_RATE and np.abs(signal).max() == pytest.approx(0.5, abs=0.03)
 
 
+def test_damaged_samples_do_not_deafen_the_detector(rng):
+    vad = VoiceActivityDetector()
+    damaged = np.array([np.nan, np.inf, -np.inf] * 3000, np.float32)
+    audio_features(to_mono_16k(damaged, SAMPLE_RATE), vad)
+    speech = [audio_features(0.08 * _speech(N, 130, i * N, rng), vad)["audio_voiced"] for i in range(8)]
+    assert np.mean(speech) > 0.25
+
+
 def test_short_and_invalid_audio():
     out = audio_features(np.zeros(10), VoiceActivityDetector())
     assert all(np.isfinite(v) for v in out.values())

@@ -25,6 +25,12 @@ def test_unavailable_face_model_differs_from_no_face():
     assert seen["face_known"] == 1 and seen["face_count"] == 0
 
 
+def test_a_broken_reading_counts_as_missing():
+    face = FaceState(available=True, count=1, yaw=float("nan"), pitch=float("inf"))
+    row = named(FeatureExtractor().step(Observation(face=face)))
+    assert row["face_yaw_abs"] == 0 and row["face_pitch"] == 0 and row["face_count"] == 1
+
+
 def test_app_state_persists_until_cleared():
     extractor = FeatureExtractor()
     script = [["tab_hidden"], [], ["tab_visible"], [], ["blur", "focus"], [], ["blocked_app"], [], ["app_clear"]]

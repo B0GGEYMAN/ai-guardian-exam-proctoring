@@ -28,7 +28,8 @@ def to_mono_16k(samples: np.ndarray, rate: int) -> np.ndarray:
         samples = (samples.astype(np.float32) - 128) / 128
     elif samples.dtype.kind == "i":
         samples = samples.astype(np.float32) / np.iinfo(samples.dtype).max
-    samples = samples.astype(np.float32)
+    # Float files can hold NaN or infinity; resampling would smear it over the chunk.
+    samples = np.nan_to_num(samples.astype(np.float32), posinf=0.0, neginf=0.0)
     if samples.ndim == 2:
         samples = samples.mean(axis=1)
     if rate <= 0:

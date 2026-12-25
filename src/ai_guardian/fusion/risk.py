@@ -116,6 +116,8 @@ class RiskEngine:
 
     def update(self, proba: np.ndarray, features: np.ndarray) -> Flag | None:
         """Process one step; return the flag if one opened at this step."""
+        if not np.isfinite(proba).all():
+            raise ValueError("the scorer returned a probability that is not finite")
         self.step_index += 1
         cfg = self.config
         risk = 1.0 - float(proba[0])

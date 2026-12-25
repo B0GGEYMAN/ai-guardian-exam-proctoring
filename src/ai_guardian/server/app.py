@@ -236,7 +236,11 @@ def create_app(settings: Settings | None = None, detector=None, faces=None) -> F
         def wrapped(session_id):
             if not store.session_active(session_id, _bearer()):
                 abort(401, "unknown or ended session")
-            return view(session_id)
+            try:
+                return view(session_id)
+            except sqlite3.IntegrityError:  # the proctor deleted the session in the meantime
+                live.drop(session_id)
+                abort(401, "unknown or ended session")
 
         return wrapped
 
@@ -292,9 +296,6 @@ def create_app(settings: Settings | None = None, detector=None, faces=None) -> F
                 session.process(observation, events)
         except TooFast:
             abort(429, "samples are arriving too fast")
-        except sqlite3.IntegrityError:  # the proctor deleted the session in the meantime
-            live.drop(session_id)
-            abort(401, "unknown or ended session")
         return jsonify(status="ok")
 
     @app.post("/api/sessions/<session_id>/events")

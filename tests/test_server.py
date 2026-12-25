@@ -518,6 +518,22 @@ def test_sample_in_flight_while_the_proctor_deletes_the_session(client, session,
     assert session[0] not in app.extensions["guardian"]["live"]._items
 
 
+def test_events_in_flight_while_the_proctor_deletes_the_session(client, session, app, monkeypatch):
+    live, parse = app.extensions["guardian"]["live"], app_module._parse_events
+
+    def delete_now(raw):
+        path = f"/api/proctor/sessions/{session[0]}"
+        assert app.test_client().delete(path, headers=PROCTOR).status_code == 200
+        return parse(raw)
+
+    monkeypatch.setattr(app_module, "_parse_events", delete_now)
+    app.testing = False  # answer as in production instead of raising
+    body = {"events": [{"type": "paste"}]}
+    path = f"/api/sessions/{session[0]}/events"
+    assert client.post(path, json=body, headers=session[1]).status_code == 401
+    assert session[0] not in live._items
+
+
 def test_threshold(client, session):
     for bad in (0, 1.5, "0.5", True, None, float("nan")):
         reply = client.post("/set_threshold", json={"threshold": bad}, headers=PROCTOR)

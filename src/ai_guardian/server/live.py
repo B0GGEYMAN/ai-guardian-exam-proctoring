@@ -17,6 +17,7 @@ from ..pipeline import FeatureExtractor, Observation, thumbnail
 from .store import Store
 
 MAX_PIXELS = 1920 * 1200
+MAX_SCANS = 32  # progressive files have about 10; each scan costs a pass over the image
 MIN_INTERVAL = 0.2  # seconds between samples of one session
 
 
@@ -39,7 +40,9 @@ def jpeg_size(data: bytes) -> tuple[int, int] | None:
         if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
             height, width = struct.unpack_from(">HH", data, at + 5)
             return width, height
-        if marker in (0xD9, 0xDA):
+        # A header needs none of these. They have no length field, so reading one would
+        # make us skip to a different place than the decoder does.
+        if marker in (0x00, 0x01) or 0xD0 <= marker <= 0xDA:
             return None
         at += 2 + struct.unpack_from(">H", data, at + 2)[0]
     return None
@@ -50,6 +53,8 @@ def decode_jpeg(data: bytes) -> np.ndarray:
     size = jpeg_size(data)
     if size is None or not 16 <= min(size) or size[0] * size[1] > MAX_PIXELS:
         raise ValueError("image must be a JPEG of reasonable size")
+    if data.count(b"\xff\xda") > MAX_SCANS:
+        raise ValueError("JPEG has too many scans")
     image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if image is None or min(image.shape[:2]) < 16:
         raise ValueError("cannot decode image")

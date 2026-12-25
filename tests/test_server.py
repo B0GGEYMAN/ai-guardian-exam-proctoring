@@ -2,6 +2,7 @@ import io
 import json
 import logging
 import sqlite3
+import struct
 import threading
 import time
 
@@ -175,6 +176,32 @@ def test_image_size_is_checked_before_decoding():
     with pytest.raises(ValueError, match="reasonable"):
         decode_jpeg(bytes(data))
     assert jpeg_size(b"\xff\xd8\xff") is None
+
+
+def segment(marker, payload):
+    return b"\xff" + bytes([marker]) + struct.pack(">H", len(payload) + 2) + payload
+
+
+def test_size_check_cannot_be_fooled_by_a_marker_without_length():
+    """A decoder skips the bare RST0 marker; reading a length after it finds a fake header."""
+    big = cv2.imencode(".jpg", np.zeros((3000, 3000, 3), np.uint8))[1].tobytes()
+    data = bytearray(b"\xff\xd8\xff\xd0" + segment(0xE1, bytes(64998)) * 2 + big[2:])
+    at = 4 + 0xFFE1  # where a parser lands that takes the next marker, FF E1, for a length
+    fake = segment(0xC0, struct.pack(">BHHB", 8, 64, 64, 1) + bytes(3))
+    data[at : at + len(fake)] = fake
+    with pytest.raises(ValueError, match="reasonable"):
+        decode_jpeg(bytes(data))
+
+
+def test_jpeg_with_thousands_of_scans_is_rejected():
+    image = np.random.default_rng(0).integers(0, 255, (64, 64, 3), np.uint8)
+    progressive = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_PROGRESSIVE, 1])[1].tobytes()
+    assert decode_jpeg(progressive).shape == (64, 64, 3)  # about ten scans is normal
+    start = progressive.index(b"\xff\xda")
+    scan = progressive[start : progressive.index(b"\xff", start + 2)]
+    bomb = progressive[:-2] + scan * 1000 + b"\xff\xd9"
+    with pytest.raises(ValueError, match="scans"):
+        decode_jpeg(bomb)
 
 
 def test_sample_rate_limit(client, session, monkeypatch):

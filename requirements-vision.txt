@@ -1,0 +1,4 @@
+# YOLO and face landmarks
+-r requirements.txt
+ultralytics>=8.2
+mediapipe>=0.10.14

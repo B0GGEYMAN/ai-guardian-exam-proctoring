@@ -1,0 +1,20 @@
+# Edit or replace this file to fit the exam. Matching ignores case.
+processes:        # exact executable names
+  - anydesk
+  - teamviewer
+  - rustdesk
+  - discord
+  - telegram
+  - telegram-desktop
+  - whatsapp
+  - slack
+  - obs
+  - obs64
+window_titles:    # whole words inside the active window's title
+  - chatgpt
+  - whatsapp
+  - telegram
+  - discord
+  - anydesk
+  - teamviewer
+  - remote desktop

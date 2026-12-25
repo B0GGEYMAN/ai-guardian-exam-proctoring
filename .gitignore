@@ -1,0 +1,25 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+build/
+dist/
+
+# Local data and models: may contain personal data, never commit
+instance/
+data/
+!src/ai_guardian/data/
+models/
+*.db
+*.db-*
+*.joblib
+*.keras
+*.pt
+*.onnx
+*.task
+*.mp4
+*.avi
+*.wav
+.env

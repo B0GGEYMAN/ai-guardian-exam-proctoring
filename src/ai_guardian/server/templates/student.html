@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Guardian | Student</title>
+  <link rel="icon" href="{{ url_for('static', filename='icon.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script type="module" src="{{ url_for('static', filename='student.js') }}"></script>
+</head>
+<body>
+<main class="narrow">
+  <h1>Exam check-in</h1>
+
+  <section id="checkin">
+    <h2>What is monitored</h2>
+    <ul>
+      <li><b>Camera and microphone:</b> a small image and half a second of sound are sent twice a second,
+        analysed in memory and discarded. They are not saved.</li>
+      <li><b>This page:</b> leaving the tab, pasting and leaving full screen are logged.</li>
+      <li><b>Screen (optional):</b> only if you share it below; analysed the same way, not saved.</li>
+      <li><b>Saved for {{ '%g' % retention_days }} days:</b> your name, ID, email, a risk score, and flags with reasons.</li>
+      <li><b>Decisions:</b> software makes mistakes. A flag only asks a person to take a look; it never
+        changes your result by itself. Ask your exam office about accommodations before you start.</li>
+    </ul>
+    <form id="studentForm">
+      <label>Student ID <input name="student_id" required maxlength="32" autocomplete="off"></label>
+      <label>Name <input name="student_name" required maxlength="80" autocomplete="name"></label>
+      <label>Email <input name="student_email" type="email" required maxlength="254" autocomplete="email"></label>
+      <label>Access code <input name="access_code" required maxlength="64" autocomplete="off"></label>
+      <label class="check"><input name="share_screen" type="checkbox"> Also share my screen (optional)</label>
+      <label class="check"><input name="consent" type="checkbox" required> I have read this and agree to be monitored during the exam</label>
+      <button type="submit">Start</button>
+    </form>
+  </section>
+
+  <section id="exam" hidden>
+    <p><span id="status" role="status">Starting</span></p>
+    <video id="preview" autoplay muted playsinline></video>
+    <div class="row">
+      <button id="fullscreen" type="button">Full screen</button>
+      <button id="end" type="button" class="quiet">End session</button>
+    </div>
+    <h2>Events logged about you</h2>
+    <ul id="events" class="log"></ul>
+  </section>
+  <p id="message" role="alert"></p>
+</main>
+</body>
+</html>

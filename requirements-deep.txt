@@ -1,0 +1,3 @@
+# CNN-LSTM
+-r requirements.txt
+tensorflow>=2.17

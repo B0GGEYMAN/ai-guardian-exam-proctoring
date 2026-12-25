@@ -1,0 +1,149 @@
+const $ = (id) => document.getElementById(id);
+const STEP_MS = 500;
+let session = null, busy = false, timer = null, audioContext = null;
+let queue = [], pcm = [], pcmLength = 0;
+const streams = [];
+
+const say = (text) => { $("message").textContent = text; };
+
+async function api(path, options = {}) {
+  const response = await fetch(`/api/sessions/${session.session_id}${path}`, {
+    ...options, headers: { Authorization: `Bearer ${session.token}`, ...options.headers },
+  });
+  if (!response.ok) {
+    const error = new Error((await response.json().catch(() => ({}))).message || response.statusText);
+    error.status = response.status;
+    throw error;
+  }
+  return response.json();
+}
+
+function log(type) {
+  if (!session) return;
+  if (queue.length < 50) queue.push({ type });
+  const item = document.createElement("li");
+  item.textContent = `${new Date().toLocaleTimeString()}: ${type.replaceAll("_", " ")}`;
+  $("events").prepend(item);
+}
+
+document.addEventListener("visibilitychange", () => log(document.hidden ? "tab_hidden" : "tab_visible"));
+window.addEventListener("blur", () => log("blur"));
+window.addEventListener("focus", () => log("focus"));
+document.addEventListener("paste", () => log("paste"));
+document.addEventListener("fullscreenchange", () =>
+  log(document.fullscreenElement ? "fullscreen_enter" : "fullscreen_exit"));
+
+async function startAudio(stream) {
+  audioContext = new AudioContext();
+  await audioContext.audioWorklet.addModule("/static/pcm-worklet.js");
+  const tap = new AudioWorkletNode(audioContext, "pcm-tap", { numberOfOutputs: 0 });
+  tap.port.onmessage = ({ data }) => {
+    pcm.push(data);
+    pcmLength += data.length;
+    while (pcmLength > audioContext.sampleRate * 2) pcmLength -= pcm.shift().length;
+  };
+  audioContext.createMediaStreamSource(stream).connect(tap);
+}
+
+function takeAudio() {
+  const out = new Int16Array(pcmLength);
+  let at = 0;
+  for (const block of pcm) for (const v of block) out[at++] = Math.max(-1, Math.min(1, v)) * 32767;
+  pcm = []; pcmLength = 0;
+  return out;
+}
+
+function jpeg(video, width) {
+  if (!video.videoWidth) return Promise.resolve(null);
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = Math.round(width * video.videoHeight / video.videoWidth);
+  canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+  return new Promise((done) => canvas.toBlob(done, "image/jpeg", 0.75));
+}
+
+async function sendSample(screenVideo) {
+  if (busy || !session) return;
+  busy = true;
+  const events = queue.splice(0, 50);
+  try {
+    const form = new FormData();
+    const frame = await jpeg($("preview"), 480);
+    if (frame) form.append("frame", frame, "frame.jpg");
+    const screen = screenVideo ? await jpeg(screenVideo, 480) : null;
+    if (screen) form.append("screen", screen, "screen.jpg");
+    const audio = takeAudio();
+    if (audio.length) {
+      form.append("audio", new Blob([audio]), "audio.pcm");
+      form.append("sample_rate", audioContext.sampleRate);
+    }
+    form.append("events", JSON.stringify(events));
+    await api("/sample", { method: "POST", body: form });
+    $("status").textContent = "Monitoring is on";
+  } catch (error) {
+    if (error.status === 401) return stop("This session has ended.");
+    queue = [...events, ...queue].slice(0, 50); // keep events for the next try
+    if (error.status !== 429) $("status").textContent = `Connection problem, retrying (${error.message})`;
+  } finally {
+    busy = false;
+  }
+}
+
+function stop(text) {
+  clearInterval(timer);
+  session = null;
+  streams.forEach((s) => s.getTracks().forEach((t) => t.stop()));
+  audioContext?.close();
+  $("exam").hidden = true;
+  say(text);
+}
+
+$("studentForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  say("");
+  const fields = Object.fromEntries(new FormData(event.target));
+  const shareScreen = Boolean(fields.share_screen);
+  try {
+    // Ask for devices first, so that no session exists without a working camera.
+    const camera = await navigator.mediaDevices.getUserMedia({
+      video: { width: 640, height: 480 }, audio: true,
+    });
+    streams.push(camera);
+    let screenVideo = null;
+    if (shareScreen) {
+      const screen = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 5 } });
+      streams.push(screen);
+      screenVideo = Object.assign(document.createElement("video"), { srcObject: screen, muted: true });
+      await screenVideo.play();
+    }
+    const response = await fetch("/verify_student", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...fields, consent: fields.consent === "on" }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.message);
+    session = result;
+    $("preview").srcObject = camera;
+    $("checkin").hidden = true;
+    $("exam").hidden = false;
+    await startAudio(camera);
+    timer = setInterval(() => sendSample(screenVideo), STEP_MS);
+  } catch (error) {
+    if (session) await api("/end", { method: "POST" }).catch(() => {});
+    streams.splice(0).forEach((s) => s.getTracks().forEach((t) => t.stop()));
+    session = null;
+    $("checkin").hidden = false;
+    $("exam").hidden = true;
+    say(`Could not start: ${error.message}`);
+  }
+});
+
+$("fullscreen").addEventListener("click", () => document.documentElement.requestFullscreen());
+$("end").addEventListener("click", async () => {
+  try {
+    await api("/end", { method: "POST" });
+    stop("Session ended. You can close this page.");
+  } catch (error) {
+    say(`Could not end the session: ${error.message}`);
+  }
+});

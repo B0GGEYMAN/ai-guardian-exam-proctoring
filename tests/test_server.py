@@ -1,0 +1,234 @@
+import io
+import json
+import logging
+import sqlite3
+import threading
+import time
+
+import cv2
+import numpy as np
+import pytest
+from werkzeug.serving import make_server
+
+from ai_guardian.agent import post_events, run_agent
+from ai_guardian.server import Settings, create_app
+from ai_guardian.server import live as live_module
+from ai_guardian.server.live import decode_jpeg, jpeg_size
+from ai_guardian.vision import Detection, FaceState
+
+TOKEN = "test-proctor-token-0123456789"
+PROCTOR = {"Authorization": f"Bearer {TOKEN}"}
+STUDENT = {"student_id": "S-1", "student_name": "Test Student", "student_email": "s1@example.edu"}
+
+
+class FakeDetector:
+    def __init__(self):
+        self.found = []
+
+    def detect(self, frame):
+        return self.found
+
+
+class FakeFaces:
+    backend = "fake"
+
+    def analyse(self, frame):
+        return FaceState(available=True, count=1, pose_known=True)
+
+
+@pytest.fixture
+def detector():
+    return FakeDetector()
+
+
+@pytest.fixture
+def app(tmp_path, detector, monkeypatch):
+    monkeypatch.setattr(live_module, "MIN_INTERVAL", 0.0)
+    return create_app(Settings(TOKEN, str(tmp_path / "t.db")), detector, FakeFaces())
+
+
+@pytest.fixture
+def client(app):
+    return app.test_client()
+
+
+@pytest.fixture
+def session(client):
+    code = client.post("/api/proctor/students", json=STUDENT, headers=PROCTOR).json["access_code"]
+    reply = client.post("/verify_student", json={**STUDENT, "access_code": code, "consent": True})
+    assert reply.status_code == 200
+    return reply.json["session_id"], {"Authorization": f"Bearer {reply.json['token']}"}
+
+
+def jpeg(width=160, height=120):
+    image = np.random.default_rng(0).integers(0, 255, (height, width, 3), np.uint8)
+    return cv2.imencode(".jpg", image)[1].tobytes()
+
+
+def send(client, session, events=(), frame=None, audio=None, rate=16000):
+    data = {"events": json.dumps([{"type": e} for e in events]), "sample_rate": str(rate)}
+    data["frame"] = (io.BytesIO(frame or jpeg()), "f.jpg")
+    if audio is not None:
+        data["audio"] = (io.BytesIO(audio), "a.pcm")
+    return client.post(f"/api/sessions/{session[0]}/sample", data=data, headers=session[1])
+
+
+def test_settings_refuse_weak_token():
+    with pytest.raises(ValueError):
+        Settings("")
+    with pytest.raises(ValueError):
+        Settings("short")
+
+
+@pytest.mark.parametrize(
+    "method,path",
+    [
+        ("get", "/detections"), ("post", "/set_threshold"), ("get", "/api/proctor/overview"),
+        ("get", "/api/proctor/sessions/x"), ("delete", "/api/proctor/sessions/x"),
+        ("post", "/api/proctor/students"), ("post", "/api/proctor/flags/1/review"),
+    ],
+)
+def test_proctor_routes_need_the_token(client, method, path):
+    assert getattr(client, method)(path).status_code == 401
+    wrong = {"Authorization": "Bearer wrong-é"}
+    assert getattr(client, method)(path, headers=wrong).status_code == 401
+
+
+def test_pages_and_security_headers(client):
+    for path in ("/", "/proctor", "/healthz"):
+        reply = client.get(path)
+        assert reply.status_code == 200
+        assert "default-src 'self'" in reply.headers["Content-Security-Policy"]
+        assert "unsafe" not in reply.headers["Content-Security-Policy"]
+    page = client.get("/").text
+    assert "agree to be monitored" in page and "style=" not in page and "onclick" not in page
+
+
+def test_verification(client):
+    code = client.post("/api/proctor/students", json=STUDENT, headers=PROCTOR).json["access_code"]
+    good = {**STUDENT, "access_code": code, "consent": True}
+    assert client.post("/verify_student", json={**good, "consent": False}).status_code == 400
+    assert client.post("/verify_student", json={**good, "access_code": "nope"}).status_code == 403
+    assert client.post("/verify_student", json={**good, "student_id": "S-2"}).status_code == 403
+    assert client.post("/verify_student", json={**good, "student_email": "x"}).status_code == 400
+    assert client.post("/verify_student", json={**good, "student_name": 5}).status_code == 400
+    assert client.post("/verify_student", data="junk").status_code == 400
+    assert client.post("/verify_student", json=good).status_code == 200
+
+
+def test_guessing_is_rate_limited(client):
+    bad = {**STUDENT, "access_code": "x", "consent": True}
+    codes = [client.post("/verify_student", json=bad).status_code for _ in range(12)]
+    assert codes[:10] == [403] * 10 and codes[-1] == 429
+
+
+def test_new_check_in_ends_the_old_session(client, session):
+    code = client.post("/api/proctor/students", json=STUDENT, headers=PROCTOR).json["access_code"]
+    client.post("/verify_student", json={**STUDENT, "access_code": code, "consent": True})
+    assert send(client, session).status_code == 401
+
+
+def test_phone_leads_to_one_flag_that_can_be_reviewed(client, session, detector):
+    pcm = np.zeros(8000, "<i2").tobytes()
+    for _ in range(4):
+        assert send(client, session, audio=pcm).status_code == 200
+    detector.found = [Detection("person", 0.9), Detection("phone", 0.8)]
+    for _ in range(12):
+        send(client, session)
+    flags = client.get("/detections", headers=PROCTOR).json
+    assert len(flags) == 1 and flags[0]["label"] == "phone" and flags[0]["review"] == "pending"
+    assert "phone-like object" in flags[0]["reasons"][0]
+
+    path = f"/api/proctor/flags/{flags[0]['id']}/review"
+    assert client.post(path, json={"review": "guilty"}, headers=PROCTOR).status_code == 400
+    assert client.post(path, json={"review": "dismissed"}, headers=PROCTOR).status_code == 200
+    detail = client.get(f"/api/proctor/sessions/{session[0]}", headers=PROCTOR).json
+    assert len(detail["timeline"]) == 16 and detail["flags"][0]["review"] == "dismissed"
+    overview = client.get("/api/proctor/overview", headers=PROCTOR).json
+    assert overview["sessions"][0]["pending"] == 0 and overview["signals"]["faces"] == "fake"
+
+
+def test_events_are_logged_and_drive_risk(client, session):
+    path = f"/api/sessions/{session[0]}/events"
+    body = {"events": [{"type": "blocked_app", "detail": "anydesk"}]}
+    assert client.post(path, json=body, headers=session[1]).status_code == 200
+    for _ in range(10):
+        send(client, session)
+    assert client.get("/detections", headers=PROCTOR).json[0]["label"] == "app_switch"
+    assert client.get(path, headers=session[1]).json[0]["detail"] == "anydesk"
+
+
+def test_bad_samples_are_rejected(client, session):
+    assert send(client, session, frame=b"not a jpeg").status_code == 400
+    assert send(client, session, events=["hack"]).status_code == 400
+    assert send(client, session, audio=b"\0" * 3).status_code == 400
+    assert send(client, session, audio=b"\0\0", rate=1).status_code == 400
+    assert send(client, (session[0], {"Authorization": "Bearer no"})).status_code == 401
+    assert send(client, session, frame=b"\xff" * (3 << 20)).status_code == 413
+
+
+def test_image_size_is_checked_before_decoding():
+    data = bytearray(jpeg(64, 48))
+    assert jpeg_size(bytes(data)) == (64, 48)
+    at = data.index(b"\xff\xc0")
+    data[at + 5 : at + 9] = b"\xff\xff\xff\xff"
+    with pytest.raises(ValueError, match="reasonable"):
+        decode_jpeg(bytes(data))
+    assert jpeg_size(b"\xff\xd8\xff") is None
+
+
+def test_sample_rate_limit(client, session, monkeypatch):
+    monkeypatch.setattr(live_module, "MIN_INTERVAL", 60.0)
+    assert send(client, session).status_code == 200
+    assert send(client, session).status_code == 429
+
+
+def test_threshold(client, session):
+    for bad in (0, 1.5, "0.5", True, None, float("nan")):
+        reply = client.post("/set_threshold", json={"threshold": bad}, headers=PROCTOR)
+        assert reply.status_code == 400
+    send(client, session)
+    assert client.post("/set_threshold", json={"threshold": 0.8}, headers=PROCTOR).status_code == 200
+    live = client.application.extensions["guardian"]["live"]
+    assert live.get(session[0], 0.1).engine.config.threshold == 0.8
+    assert client.get("/api/proctor/overview", headers=PROCTOR).json["threshold"] == 0.8
+
+
+def test_end_delete_and_retention(client, session, app):
+    send(client, session, events=["paste"])
+    assert client.post(f"/api/sessions/{session[0]}/end", headers=session[1]).status_code == 200
+    assert send(client, session).status_code == 401
+    store = app.extensions["guardian"]["store"]
+    with sqlite3.connect(store.path) as db:
+        db.execute("UPDATE sessions SET last_seen=?", (time.time() - 10 * 86400,))
+        db.execute("UPDATE students SET added_at=?", (time.time() - 10 * 86400,))
+    db.close()
+    assert store.purge(30) == 0 and store.purge(5) == 1
+    with sqlite3.connect(store.path) as db:
+        for table in ("students", "sessions", "events", "timeline", "flags"):
+            assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+    db.close()
+    path = f"/api/proctor/sessions/{session[0]}"
+    assert client.delete(path, headers=PROCTOR).status_code == 404
+
+
+def test_secrets_are_not_stored_in_clear(session, app):
+    content = "".join(
+        str(tuple(r)) for t in ("students", "sessions")
+        for r in app.extensions["guardian"]["store"]._rows(f"SELECT * FROM {t}")
+    )
+    assert session[1]["Authorization"].split()[1] not in content and TOKEN not in content
+
+
+def test_desktop_agent_over_http(app, client, session):
+    logging.getLogger("werkzeug").setLevel(logging.ERROR)
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url, token = f"http://127.0.0.1:{server.port}", session[1]["Authorization"].split()[1]
+        post_events(url, session[0], token, [{"type": "blocked_app", "detail": "discord"}])
+    finally:
+        server.shutdown()
+    assert client.get(f"/api/sessions/{session[0]}/events", headers=session[1]).json[0]["detail"] == "discord"
+    with pytest.raises(ValueError, match="https"):
+        run_agent("http://exam.example.edu", session[0], token)

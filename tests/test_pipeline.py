@@ -77,6 +77,24 @@ def test_loader_rejects_bad_labels_and_events(tmp_path):
         load_dataset(tmp_path / "s")
 
 
+@pytest.mark.parametrize(
+    "name,text",
+    [
+        ("events.jsonl", '{"type": "paste"}\n'),
+        ("events.jsonl", '[1]\n'),
+        ("labels.csv", "start,end,label\n0,1,phone\n"),
+        ("labels.csv", "start_s,end_s,label\n0\n"),
+        ("detections.jsonl", '{"objects": []}\n'),
+    ],
+)
+def test_loader_names_the_file_with_a_mistake(tmp_path, name, text):
+    observations, labels = generate_observations(5, steps=4)
+    save_session(tmp_path / "s", observations, labels, {"session_id": "s"})
+    (tmp_path / "s" / name).write_text(text)
+    with pytest.raises(ValueError, match=name):
+        load_observations(tmp_path / "s")
+
+
 def test_label_runs():
     assert label_runs(np.array([0, 0, 2, 2, 0])) == [(0, 2), (2, 4), (4, 5)]
     assert label_runs(np.array([])) == []

@@ -67,7 +67,7 @@ def run_page(script: str, browser: str, steps: str):
     if node is None:
         pytest.skip("needs Node.js")
     command = [node, "-e", browser + LOAD, str(STATIC / script), steps]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    result = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
 

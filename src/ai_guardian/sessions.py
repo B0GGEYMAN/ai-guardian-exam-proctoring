@@ -29,6 +29,8 @@ from .audio.features import SAMPLE_RATE
 from .pipeline import EVENT_TYPES, FEATURES, THUMBNAIL, FeatureExtractor, Observation, thumbnail
 from .vision import Detection, FaceState
 
+_MISTAKES = (ValueError, KeyError, TypeError)  # what a wrong line in a hand-made file raises
+
 
 @dataclass
 class SessionData:
@@ -70,10 +72,14 @@ def _read_events(path: Path, step_seconds: float) -> dict[int, list[str]]:
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip():
             continue
-        row = json.loads(line)
-        if row.get("type") not in EVENT_TYPES:
-            raise ValueError(f"{path}:{number}: unknown event type {row.get('type')!r}")
-        events.setdefault(int(float(row["t"]) / step_seconds), []).append(row["type"])
+        try:
+            row = json.loads(line)
+            kind, step = row["type"], int(float(row["t"]) / step_seconds)
+        except _MISTAKES as exc:
+            raise ValueError(f"{path}:{number}: not a valid event ({exc!r})") from exc
+        if kind not in EVENT_TYPES:
+            raise ValueError(f"{path}:{number}: unknown event type {kind!r}")
+        events.setdefault(step, []).append(kind)
     return events
 
 
@@ -84,17 +90,30 @@ def _read_labels(path: Path, steps: int, step_seconds: float) -> np.ndarray:
     centres = (np.arange(steps) + 0.5) * step_seconds
     with path.open(newline="", encoding="utf-8") as handle:
         for row in csv.DictReader(handle):
-            if row["label"] not in CLASSES:
-                raise ValueError(f"{path}: unknown label {row['label']!r}")
-            inside = (centres >= float(row["start_s"])) & (centres < float(row["end_s"]))
-            labels[inside] = CLASSES.index(row["label"])
+            try:
+                label, start, end = row["label"], float(row["start_s"]), float(row["end_s"])
+            except _MISTAKES as exc:
+                raise ValueError(f"{path}: need start_s, end_s and label ({exc!r})") from exc
+            if label not in CLASSES:
+                raise ValueError(f"{path}: unknown label {label!r}")
+            labels[(centres >= start) & (centres < end)] = CLASSES.index(label)
     return labels
 
 
-def _parse_detections(line: str) -> tuple[list[Detection], FaceState]:
-    row = json.loads(line)
-    objects = [Detection(d["label"], float(d["confidence"])) for d in row["objects"]]
-    return objects, FaceState(**row["face"])
+def _read_detections(path: Path) -> list[tuple[list[Detection], FaceState]]:
+    detections = []
+    if not path.exists():
+        return detections
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+            objects = [Detection(d["label"], float(d["confidence"])) for d in row["objects"]]
+            detections.append((objects, FaceState(**row["face"])))
+        except _MISTAKES as exc:
+            raise ValueError(f"{path}:{number}: not a valid detection ({exc!r})") from exc
+    return detections
 
 
 def read_meta(folder: str | Path) -> dict:
@@ -118,12 +137,7 @@ def iter_observations(folder: str | Path) -> Iterator[Observation]:
     )
     screens = video_steps(screen_path) if screen_path else iter(())
     events = _read_events(folder / "events.jsonl", STEP_SECONDS)
-    cached = folder / "detections.jsonl"
-    detections = (
-        [_parse_detections(x) for x in cached.read_text(encoding="utf-8").splitlines() if x.strip()]
-        if cached.exists()
-        else []
-    )
+    detections = _read_detections(folder / "detections.jsonl")
     for t, frame in enumerate(video_steps(video)):
         objects, face = detections[t] if t < len(detections) else (None, None)
         yield Observation(

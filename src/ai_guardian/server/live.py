@@ -120,7 +120,7 @@ class LiveSession:
         """
         self.features.clear()
         self.frames.clear()
-        self.engine = RiskEngine(self.engine.config)
+        self.engine.reset()
         self._flag = None
 
     @contextmanager

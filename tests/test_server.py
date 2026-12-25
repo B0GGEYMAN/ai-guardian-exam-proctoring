@@ -477,6 +477,16 @@ def test_threshold_change_does_not_wait_for_or_block_a_sample(client, session, a
     assert live.get(session[0], 0.6).engine.config.threshold == 0.8
 
 
+def test_a_threshold_change_survives_an_outage(client, session, clock, app):
+    """The change reaches the engine that it looked up, even if evidence is dropped just then."""
+    send_steps(client, session, clock, 1)
+    live = app.extensions["guardian"]["live"].get(session[0], 0.6)
+    engine = live.engine
+    send_steps(client, session, clock, 1, spacing=600)
+    engine.set_threshold(0.8)
+    assert live.engine.config.threshold == 0.8
+
+
 def test_uploads_never_touch_the_disk(client, session, tmp_path, monkeypatch):
     image = jpeg(1300, 900)
     assert len(image) > 500_000

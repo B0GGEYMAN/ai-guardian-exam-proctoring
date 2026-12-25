@@ -28,7 +28,10 @@ log = logging.getLogger(__name__)
 STUDENT_ID = re.compile(r"[A-Za-z0-9_-]{1,32}")
 EMAIL = re.compile(r"[^@\s]{1,64}@[^@\s]{1,185}\.[^@\s.]{2,63}")
 REVIEWS = ("pending", "confirmed", "dismissed")
-EVENTS = (*EVENT_TYPES, "no_microphone")  # the last one is only listed, never scored
+AGENT_EVENTS = ("window_change", "blocked_app", "app_clear")  # only the desktop agent sends these
+PAGE_EVENTS = (  # "no_microphone" is only listed, never scored
+    *(kind for kind in EVENT_TYPES if kind not in AGENT_EVENTS), "no_microphone",
+)
 
 
 @dataclass(frozen=True)
@@ -93,17 +96,20 @@ def _student_fields(body: dict) -> tuple[str, str, str]:
     return student_id, name, email
 
 
-def _parse_events(raw) -> list[Event]:
+def _parse_events(raw, allowed: tuple[str, ...]) -> list[Event]:
     if not isinstance(raw, list) or len(raw) > 50:
         abort(400, "events must be a list of at most 50 items")
     events = []
     for item in raw:
-        if not isinstance(item, dict) or item.get("type") not in EVENTS:
+        if not isinstance(item, dict) or item.get("type") not in allowed:
             abort(400, "unknown event type")
         number = item.get("number")
         if number is not None and (type(number) is not int or number < 1):
             abort(400, "event number must be a positive integer")
-        events.append(Event(item["type"], _text(item, "detail", 80, required=False), number))
+        detail = _text(item, "detail", 80, required=False)
+        if detail and item["type"] != "blocked_app":  # its detail is the name of the app
+            abort(400, "this event type has no detail")
+        events.append(Event(item["type"], detail, number))
     return events
 
 
@@ -251,7 +257,7 @@ def create_app(settings: Settings | None = None, detector=None, faces=None) -> F
             raw_events = json.loads(request.form.get("events", "[]"))
         except ValueError:
             abort(400, "events must be JSON")
-        events = _parse_events(raw_events)
+        events = _parse_events(raw_events, PAGE_EVENTS)
         session = live.get(session_id, threshold())
         try:
             with session.turn():
@@ -266,7 +272,7 @@ def create_app(settings: Settings | None = None, detector=None, faces=None) -> F
     @app.post("/api/sessions/<session_id>/events")
     @student_session
     def add_events(session_id):
-        events = _parse_events(_json_body().get("events"))
+        events = _parse_events(_json_body().get("events"), PAGE_EVENTS + AGENT_EVENTS)
         session = live.get(session_id, threshold())
         stored = session.store_events(events)
         session.pending.extend(e.type for e in events)

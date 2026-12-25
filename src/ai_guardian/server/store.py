@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
     student_id TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
     token_hash TEXT NOT NULL,
-    consent_at REAL NOT NULL, started_at REAL NOT NULL, last_seen REAL NOT NULL, ended_at REAL
+    consent_at REAL NOT NULL, started_at REAL NOT NULL, last_seen REAL NOT NULL, ended_at REAL,
+    student_name TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -80,6 +81,18 @@ class Store:
         with self._db() as db:
             db.execute("PRAGMA journal_mode = WAL")
             db.executescript(SCHEMA)
+            db.execute("BEGIN IMMEDIATE")  # one program at a time, and all of it or nothing
+            self._upgrade(db)
+
+    @staticmethod
+    def _upgrade(db: sqlite3.Connection) -> None:
+        """Add what a database from an older version lacks; missing tables are made by SCHEMA."""
+        if "student_name" not in [c["name"] for c in db.execute("PRAGMA table_info(sessions)")]:
+            db.execute("ALTER TABLE sessions ADD COLUMN student_name TEXT NOT NULL DEFAULT ''")
+            db.execute(
+                "UPDATE sessions SET student_name="
+                "(SELECT name FROM students WHERE id=sessions.student_id)"
+            )
 
     @contextmanager
     def _db(self):
@@ -124,8 +137,9 @@ class Store:
     def open_session(self, student_id: str) -> tuple[str, str]:
         """End the student's earlier sessions and start one: (id, bearer token).
 
-        The time since the student was last seen counts on, or ending a session and
-        checking in again would hide it.
+        The session keeps its own copy of the name, so that a later edit of the roster does
+        not rename old evidence. The time since the student was last seen counts on, or
+        ending a session and checking in again would hide it.
         """
         session_id, token, now = secrets.token_hex(8), secrets.token_urlsafe(32), time.time()
         with self._db() as db:
@@ -138,8 +152,9 @@ class Store:
                 (now, student_id),
             )
             db.execute(
-                "INSERT INTO sessions VALUES (?,?,?,?,?,?,NULL)",
-                (session_id, student_id, digest(token), now, now, last_seen or now),
+                "INSERT INTO sessions "
+                "SELECT ?, id, ?, ?, ?, ?, NULL, name FROM students WHERE id=?",
+                (session_id, digest(token), now, now, last_seen or now, student_id),
             )
         return session_id, token
 
@@ -160,7 +175,8 @@ class Store:
         session whose camera has stopped still runs: it is not seen, but it has new scores.
         """
         return self._rows(
-            "SELECT s.id, s.student_id, t.name, s.started_at, s.last_seen, s.ended_at, "
+            "SELECT s.id, s.student_id, s.student_name AS name, s.started_at, s.last_seen, "
+            "s.ended_at, "
             "(SELECT COUNT(*) FROM flags f WHERE f.session_id=s.id) AS flags, "
             "(SELECT COUNT(*) FROM flags f WHERE f.session_id=s.id AND f.review='pending') "
             "AS pending, "
@@ -168,7 +184,7 @@ class Store:
             "(SELECT COALESCE(SUM(end_ts - start_ts), 0) FROM gaps g WHERE g.session_id=s.id) "
             "AS unseen, "
             "(SELECT risk FROM timeline r WHERE r.session_id=s.id ORDER BY ts DESC LIMIT 1) AS risk "
-            "FROM sessions s JOIN students t ON t.id=s.student_id "
+            "FROM sessions s "
             "ORDER BY s.ended_at IS NULL AND MAX(s.last_seen, COALESCE("
             "(SELECT MAX(ts) FROM timeline r WHERE r.session_id=s.id), 0)) > ? DESC, "
             "pending > 0 DESC, "
@@ -179,8 +195,8 @@ class Store:
 
     def session_detail(self, session_id: str, points: int = 600) -> dict | None:
         rows = self._rows(
-            "SELECT s.id, s.student_id, t.name, s.started_at, s.last_seen, s.ended_at "
-            "FROM sessions s JOIN students t ON t.id=s.student_id WHERE s.id=?", session_id,
+            "SELECT id, student_id, student_name AS name, started_at, last_seen, ended_at "
+            "FROM sessions WHERE id=?", session_id,
         )
         if not rows:
             return None
@@ -218,9 +234,12 @@ class Store:
                 [(session_id, now, kind, detail) for kind, detail in events],
             )
 
-    def events(self, session_id: str, limit: int = 100) -> list[dict]:
+    def events(self, session_id: str, limit: int = 50) -> list[dict]:
+        """The latest events of each type, so that many of one cannot push out another."""
         return self._rows(
-            "SELECT ts, type, detail FROM events WHERE session_id=? ORDER BY id DESC LIMIT ?",
+            "SELECT ts, type, detail FROM (SELECT *, ROW_NUMBER() OVER "
+            "(PARTITION BY type ORDER BY id DESC) AS newest FROM events WHERE session_id=?) "
+            "WHERE newest <= ? ORDER BY id DESC",
             session_id, limit,
         )
 

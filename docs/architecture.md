@@ -107,12 +107,19 @@ per process, so run **one** process with several threads, for example
 option keeps uploads in memory; Waitress otherwise buffers bodies over 512 KB in a
 temporary file. A session has at most one sample in analysis; a second one gets a 429.
 All events are scored, but at most 300 a minute are stored per session; the proctor sees an
-"event flood" entry when some were left out.
+"event flood" entry when some were left out. The proctor's page shows the latest 50 events
+of each type, so that many focus changes cannot push out a paste.
+
+Events come from the student's computer, so they carry no free text: only `blocked_app` has a
+detail, the name of the app. The exam page's own route refuses the desktop agent's types. A
+session keeps a copy of the student's name from check-in; editing the roster later does not
+rename old evidence. A database from an older version gets the missing tables and column when
+it is opened.
 
 | Route | Who | Purpose |
 |---|---|---|
 | `POST /verify_student` | student | roster check, consent, session token |
-| `POST /api/sessions/<id>/sample` | session token | one step: JPEG frame, PCM audio, optional screen, events |
+| `POST /api/sessions/<id>/sample` | session token | one step: JPEG frame, PCM audio, optional screen, browser events |
 | `GET, POST /api/sessions/<id>/events` | session token | own event log; desktop agent events |
 | `POST /api/sessions/<id>/end` | session token | finish |
 | `GET /detections` | proctor | latest flags |

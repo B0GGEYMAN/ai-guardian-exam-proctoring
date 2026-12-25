@@ -441,6 +441,84 @@ def test_events_are_logged_and_drive_risk(client, session):
     assert client.get(path, headers=session[1]).json[0]["detail"] == "anydesk"
 
 
+def proctor_events(client, session_id):
+    detail = client.get(f"/api/proctor/sessions/{session_id}", headers=PROCTOR).json
+    return [(e["type"], e["detail"]) for e in detail["events"]]
+
+
+def test_many_focus_changes_cannot_hide_a_paste(client, session):
+    """Only the last 100 events used to be shown, whatever they were."""
+    send(client, session, events=["paste"])
+    for _ in range(4):
+        send(client, session, events=["blur", "focus"] * 15)
+    shown = [kind for kind, _ in proctor_events(client, session[0])]
+    assert shown.count("paste") == 1 and shown.count("blur") == shown.count("focus") == 50
+
+
+def test_a_student_cannot_write_to_the_proctor(client, session):
+    """Only the desktop agent's report of a blocked app has a text: the name of the app."""
+    note = "Break approved by Prof. Rao"
+    for route in ("sample", "events"):
+        for kind in ("paste", "blur", "window_change", "app_clear", "no_microphone"):
+            events = [{"type": kind, "detail": note}]
+            body = {"data": {"events": json.dumps(events)}} if route == "sample" else {"json": {"events": events}}
+            path = f"/api/sessions/{session[0]}/{route}"
+            assert client.post(path, headers=session[1], **body).status_code == 400
+    assert proctor_events(client, session[0]) == []
+
+
+def test_the_exam_page_cannot_speak_for_the_desktop_agent(client, session):
+    for kind in ("window_change", "blocked_app", "app_clear"):
+        assert send(client, session, events=[kind]).status_code == 400
+    assert proctor_events(client, session[0]) == []
+
+
+def test_editing_the_roster_does_not_rename_old_evidence(client, session, detector):
+    detector.found = [Detection("person", 0.9), Detection("phone", 0.9)]
+    for _ in range(12):
+        send(client, session)
+    other = {**STUDENT, "student_name": "Somebody Else"}
+    new = check_in(client, other)
+    rows = client.get("/api/proctor/overview", headers=PROCTOR).json["sessions"]
+    assert {r["id"]: r["name"] for r in rows} == {session[0]: "Test Student", new[0]: "Somebody Else"}
+    detail = client.get(f"/api/proctor/sessions/{session[0]}", headers=PROCTOR).json
+    assert detail["name"] == "Test Student" and detail["flags"]
+
+
+OLD_SCHEMA = """
+CREATE TABLE students (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, code_hash TEXT NOT NULL,
+    added_at REAL NOT NULL
+);
+CREATE TABLE sessions (
+    id TEXT PRIMARY KEY,
+    student_id TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL,
+    consent_at REAL NOT NULL, started_at REAL NOT NULL, last_seen REAL NOT NULL, ended_at REAL
+);
+"""
+
+
+def test_a_database_from_before_the_names_were_copied_still_works(tmp_path):
+    """The tables that are not here have not changed or are new; both are made on opening."""
+    path, now = tmp_path / "old.db", time.time()
+    with sqlite3.connect(path) as db:
+        db.executescript(OLD_SCHEMA)
+        db.execute("INSERT INTO students VALUES ('S-1', 'Asha', 'a@example.edu', ?, ?)", (digest("0abc"), now))
+        db.execute("INSERT INTO sessions VALUES ('old', 'S-1', ?, ?, ?, ?, NULL)", (digest("t"), now, now, now))
+    db.close()
+    for _ in range(2):  # opening it again changes nothing
+        store = Store(path)
+    store.add_student("S-1", "Renamed", "a@example.edu")
+    assert store.session_active("old", "t")
+    store.add_point("old", now + 60, 0.0, "normal", new_picture=True)
+    (row,) = store.sessions()
+    assert (row["name"], row["gaps"], round(row["unseen"])) == ("Asha", 1, 60)
+    assert store.session_detail("old")["name"] == "Asha"
+    new, _ = store.open_session("S-1")
+    assert store.session_detail(new)["name"] == "Renamed"
+
+
 def test_a_missing_microphone_is_listed_and_does_not_change_the_score(client, session):
     assert send(client, session, events=["no_microphone"]).status_code == 200
     for _ in range(12):
@@ -488,7 +566,7 @@ def test_a_held_paste_key_does_not_switch_the_monitoring_off(client, session, de
 
 def test_an_event_flood_cannot_hide_a_blocked_app(client, session, app):
     path = f"/api/sessions/{session[0]}/events"
-    body = {"events": [{"type": "focus", "detail": "x" * 80}] * 50}
+    body = {"events": [{"type": "focus"}] * 50}
     for _ in range(20):
         assert client.post(path, json=body, headers=session[1]).status_code == 200
     report = {"events": [{"type": "blocked_app", "detail": "anydesk"}]}
@@ -647,10 +725,10 @@ def test_sample_in_flight_while_the_proctor_deletes_the_session(client, session,
 def test_events_in_flight_while_the_proctor_deletes_the_session(client, session, app, monkeypatch):
     live, parse = app.extensions["guardian"]["live"], app_module._parse_events
 
-    def delete_now(raw):
+    def delete_now(raw, allowed):
         path = f"/api/proctor/sessions/{session[0]}"
         assert app.test_client().delete(path, headers=PROCTOR).status_code == 200
-        return parse(raw)
+        return parse(raw, allowed)
 
     monkeypatch.setattr(app_module, "_parse_events", delete_now)
     app.testing = False  # answer as in production instead of raising

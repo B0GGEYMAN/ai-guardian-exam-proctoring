@@ -39,6 +39,7 @@ THUMBNAIL = (64, 48)  # (width, height) of the CNN input
 _MOTION_SIZE = (160, 120)
 # Values used when a modality is missing; "quiet, unremarkable" rather than zero.
 _NEUTRAL = {"motion_tau": 1.0, "face_count": 1.0, "audio_rms_db": -60.0, "seg_k": 2.0}
+_NEUTRAL_ROW = np.array([_NEUTRAL.get(name, 0.0) for name in FEATURES], np.float32)
 
 
 @dataclass
@@ -115,7 +116,7 @@ class FeatureExtractor:
 
     def step(self, obs: Observation) -> np.ndarray:
         """Return the feature vector (float32, order of ``FEATURES``)."""
-        out = {name: _NEUTRAL.get(name, 0.0) for name in FEATURES}
+        out = dict(zip(FEATURES, _NEUTRAL_ROW))
         self._vision(obs, out)
         if obs.audio is not None and len(obs.audio):
             out.update(audio_features(obs.audio, self.vad))
@@ -123,7 +124,9 @@ class FeatureExtractor:
             out.update(self.screen.update(obs.screen))
         self._app(obs.events, out)
         self._count += 1
-        return np.array([out[name] for name in FEATURES], np.float32)
+        row = np.array([out[name] for name in FEATURES], np.float32)
+        # NaN would stay in every running average after it: treat it as a missing reading.
+        return np.where(np.isfinite(row), row, _NEUTRAL_ROW)
 
 
 def thumbnail(frame: np.ndarray | None) -> np.ndarray:

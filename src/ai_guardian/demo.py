@@ -13,8 +13,18 @@ from .audio.features import SAMPLE_RATE
 from .fusion.model import predict_session
 from .fusion.risk import RiskConfig, RiskEngine
 from .pipeline import Observation
-from .sessions import extract, load_observations, video_steps
+from .sessions import extract, iter_observations, read_meta, video_steps
 from .synthetic import generate_observations
+
+
+class Replay:
+    """Observations read from disk again on every pass, so a long video needs little memory."""
+
+    def __init__(self, read):
+        self._read = read
+
+    def __iter__(self):
+        return self._read()
 
 
 def read_source(source: str | None, audio: str | None = None, seed: int = 0):
@@ -23,20 +33,33 @@ def read_source(source: str | None, audio: str | None = None, seed: int = 0):
         return f"synthetic seed {seed}", generate_observations(seed, 120)[0]
     path = Path(source)
     if path.is_dir():
-        meta, observations, _ = load_observations(path)
-        return meta.get("session_id", path.name), observations
-    observations = [Observation(frame=f) for f in video_steps(path)]
-    if audio:
-        sound, size = load_wav(audio), int(SAMPLE_RATE * STEP_SECONDS)
-        for t, o in enumerate(observations):
-            o.audio = sound[t * size : (t + 1) * size]
-    return path.name, observations
+        return read_meta(path).get("session_id", path.name), Replay(lambda: iter_observations(path))
+    sound, size = load_wav(audio) if audio else None, int(SAMPLE_RATE * STEP_SECONDS)
+
+    def steps():
+        for t, frame in enumerate(video_steps(path)):
+            yield Observation(
+                frame=frame, audio=None if sound is None else sound[t * size : (t + 1) * size]
+            )
+
+    return path.name, Replay(steps)
+
+
+def refuse_input_as_output(annotated: str | None, source: str | None, audio: str | None) -> None:
+    """Writing the annotated video over a recording would destroy the recording."""
+    if not annotated or not Path(annotated).exists():
+        return
+    inputs = [Path(p) for p in (source, audio) if p]
+    if source and Path(source).is_dir():
+        inputs += [p for stem in ("video", "screen", "audio") for p in Path(source).glob(f"{stem}.*")]
+    if any(p.exists() and p.samefile(annotated) for p in inputs):
+        raise ValueError(f"--annotated must not be one of the inputs: {annotated}")
 
 
 def run_demo(name, observations, scorer, config=RiskConfig(), detector=None, faces=None,
              annotated: str | None = None) -> dict:
     """Score every step, gate the risk and optionally write an annotated video."""
-    data = extract(name, observations, np.zeros(len(observations)), detector, faces)
+    data = extract(name, observations, None, detector, faces)
     if not len(data):
         raise ValueError(f"{name}: no frames to analyse")
     proba = predict_session(scorer, data)
@@ -58,7 +81,7 @@ def run_demo(name, observations, scorer, config=RiskConfig(), detector=None, fac
 
 
 def _write_video(path: str, observations, proba, risks, active) -> None:
-    h, w = observations[0].frame.shape[:2]
+    h, w = next(iter(observations)).frame.shape[:2]
     scale = max(1, round(480 / w))
     w, h = w * scale, h * scale
     writer = cv2.VideoWriter(

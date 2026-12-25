@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hmac
+import io
 import json
 import logging
 import math
 import os
 import re
+import sqlite3
 import threading
 import time
 from collections import defaultdict, deque
@@ -15,13 +17,13 @@ from dataclasses import dataclass
 from functools import wraps
 
 import numpy as np
-from flask import Flask, abort, jsonify, render_template, request
+from flask import Flask, Request, abort, jsonify, render_template, request
 from werkzeug.exceptions import HTTPException
 
 from ..audio.features import to_mono_16k
 from ..fusion.scorers import load_scorer
 from ..pipeline import EVENT_TYPES, Observation
-from .live import LiveSessions, TooFast, decode_jpeg
+from .live import Event, LiveSessions, TooFast, decode_jpeg
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -73,7 +75,7 @@ class FailureLimiter:
     def blocked(self, key: str) -> bool:
         with self._lock:
             times = self._failures.get(key)
-            while times and times[0] < time.time() - self.window:
+            while times and times[0] < time.monotonic() - self.window:
                 times.popleft()
             if times is not None and not times:
                 del self._failures[key]
@@ -81,7 +83,14 @@ class FailureLimiter:
 
     def fail(self, key: str) -> None:
         with self._lock:
-            self._failures[key].append(time.time())
+            self._failures[key].append(time.monotonic())
+
+
+class InMemoryRequest(Request):
+    """Werkzeug moves uploads over 500 KB to a temporary file; we promise not to."""
+
+    def _get_file_stream(self, *args, **kwargs):
+        return io.BytesIO()
 
 
 def _bearer() -> str:
@@ -116,14 +125,17 @@ def _student_fields(body: dict) -> tuple[str, str, str]:
     return student_id, name, email
 
 
-def _parse_events(raw) -> list[tuple[str, str]]:
+def _parse_events(raw) -> list[Event]:
     if not isinstance(raw, list) or len(raw) > 50:
         abort(400, "events must be a list of at most 50 items")
     events = []
     for item in raw:
         if not isinstance(item, dict) or item.get("type") not in EVENT_TYPES:
             abort(400, "unknown event type")
-        events.append((item["type"], _text(item, "detail", 80, required=False)))
+        number = item.get("number")
+        if number is not None and (type(number) is not int or number < 1):
+            abort(400, "event number must be a positive integer")
+        events.append(Event(item["type"], _text(item, "detail", 80, required=False), number))
     return events
 
 
@@ -136,8 +148,8 @@ def _parse_audio() -> np.ndarray | None:
         rate = int(request.form.get("sample_rate", ""))
     except ValueError:
         abort(400, "invalid sample_rate")
-    if not 8000 <= rate <= 96000 or len(raw) % 2 or len(raw) > rate * 2 * 3:
-        abort(400, "audio must be at most 3 s of 16-bit mono PCM at 8-96 kHz")
+    if not 8000 <= rate <= 192000 or len(raw) % 2 or len(raw) > rate * 2 * 3:
+        abort(400, "audio must be at most 3 s of 16-bit mono PCM at 8-192 kHz")
     return to_mono_16k(np.frombuffer(raw, "<i2"), rate) if raw else None
 
 
@@ -155,6 +167,7 @@ def create_app(settings: Settings | None = None, detector=None, faces=None) -> F
     """Build the app. ``detector`` and ``faces`` can be injected for tests."""
     settings = settings or Settings.from_env()
     app = Flask(__name__)
+    app.request_class = InMemoryRequest
     app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024
     app.json.sort_keys = False
 
@@ -223,7 +236,11 @@ def create_app(settings: Settings | None = None, detector=None, faces=None) -> F
         def wrapped(session_id):
             if not store.session_active(session_id, _bearer()):
                 abort(401, "unknown or ended session")
-            return view(session_id)
+            try:
+                return view(session_id)
+            except sqlite3.IntegrityError:  # the proctor deleted the session in the meantime
+                live.drop(session_id)
+                abort(401, "unknown or ended session")
 
         return wrapped
 
@@ -251,10 +268,12 @@ def create_app(settings: Settings | None = None, detector=None, faces=None) -> F
         code = _text(body, "access_code", 64)
         if body.get("consent") is not True:
             abort(400, "consent is required before monitoring can start")
-        key = f"student:{request.remote_addr}"
-        if limiter.blocked(key):
-            abort(429, "too many failed attempts, try again later")
+        # A right code always gets in: it has 64 random bits, so the limit is not what stops
+        # guessing, and an exam room behind one address must not be locked out by one person.
         if not store.check_student(student_id, name, email, code):
+            key = f"student:{request.remote_addr}"
+            if limiter.blocked(key):
+                abort(429, "too many failed attempts from this network, check your details")
             limiter.fail(key)
             abort(403, "details do not match the exam roster")
         session_id, token = store.open_session(student_id)
@@ -268,25 +287,25 @@ def create_app(settings: Settings | None = None, detector=None, faces=None) -> F
         except ValueError:
             abort(400, "events must be JSON")
         events = _parse_events(raw_events)
-        observation = Observation(
-            frame=_parse_image("frame"), audio=_parse_audio(), screen=_parse_image("screen"),
-            events=[kind for kind, _ in events],
-        )
+        session = live.get(session_id, threshold())
         try:
-            live.get(session_id, threshold()).process(observation)
+            with session.turn():
+                observation = Observation(
+                    frame=_parse_image("frame"), audio=_parse_audio(), screen=_parse_image("screen")
+                )
+                session.process(observation, events)
         except TooFast:
             abort(429, "samples are arriving too fast")
-        if events:
-            store.add_events(session_id, events)
         return jsonify(status="ok")
 
     @app.post("/api/sessions/<session_id>/events")
     @student_session
     def add_events(session_id):
         events = _parse_events(_json_body().get("events"))
-        store.add_events(session_id, events)
-        live.get(session_id, threshold()).pending.extend(kind for kind, _ in events)
-        return jsonify(status="ok", stored=len(events))
+        session = live.get(session_id, threshold())
+        stored = session.store_events(events)
+        session.pending.extend(e.type for e in events)
+        return jsonify(status="ok", stored=stored)
 
     @app.get("/api/sessions/<session_id>/events")
     @student_session

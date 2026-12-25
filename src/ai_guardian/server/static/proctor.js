@@ -1,6 +1,6 @@
 const $ = (id) => document.getElementById(id);
 let token = sessionStorage.getItem("proctorToken") || "";
-let selected = null, threshold = 0.6, timer = null, clockOffset = 0;
+let selected = null, shown = null, threshold = 0.6, timer = null, clockOffset = 0;
 
 const say = (text) => { $("message").textContent = text; };
 const clock = (ts) => new Date(ts * 1000).toLocaleTimeString();
@@ -46,9 +46,10 @@ async function attempt(action) {
 }
 
 function status(session, now) {
-  if (session.ended_at) return "ended";
-  const silent = now - session.last_seen;
-  return silent > 5 ? `no signal for ${Math.round(silent)} s` : "live";
+  const silent = Math.round((session.ended_at ?? now) - session.last_seen);
+  let text = silent > 5 ? `no signal for ${silent} s` : "live";
+  if (session.ended_at) text = silent > 30 ? `ended ${silent} s after the last sample` : "ended";
+  return session.gaps ? `${text}, ${session.gaps} long pause${session.gaps > 1 ? "s" : ""}` : text;
 }
 
 function drawSessions(sessions, now) {
@@ -149,6 +150,8 @@ async function refresh() {
   $("detail").hidden = !selected;
   if (!selected) return;
   const detail = await api(`/api/proctor/sessions/${selected}`);
+  if (detail.id !== selected) return; // a late answer; another session was opened meanwhile
+  shown = detail;
   $("detailTitle").textContent = `${detail.name} (${detail.student_id})`;
   drawChart(detail);
   if (!$("flags").contains(document.activeElement)) drawFlags(detail.flags);
@@ -188,9 +191,9 @@ $("addStudent").addEventListener("submit", (event) => {
   });
 });
 $("delete").addEventListener("click", () => {
-  if (!confirm("Delete this session's scores, events and flags for good?")) return;
+  if (!confirm(`Delete the scores, events and flags of ${shown.name} for good?`)) return;
   attempt(async () => {
-    await api(`/api/proctor/sessions/${selected}`, "DELETE");
+    await api(`/api/proctor/sessions/${shown.id}`, "DELETE");
     selected = null;
     await refresh();
   });

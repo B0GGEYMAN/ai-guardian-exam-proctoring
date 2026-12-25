@@ -1,0 +1,157 @@
+"""Runs the scripts of both web pages in Node with a stand-in browser. Skipped without Node."""
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+import ai_guardian.server
+from ai_guardian.pipeline import FEATURES, FeatureExtractor, Observation
+from ai_guardian.server.live import MAX_GAP
+
+STATIC = Path(ai_guardian.server.__file__).parent / "static"
+LOAD = """
+const fs = require("fs"), vm = require("vm");
+vm.createContext(page);
+vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), page);
+vm.runInContext(`(async () => { ${process.argv[2]} })()`, page)
+  .then((result) => console.log(JSON.stringify(result)));
+"""
+STUDENT = """
+const element = () => ({ addEventListener() {}, prepend() {} });
+const received = [];
+const page = {
+  FormData, received, wait: (ms) => new Promise((done) => setTimeout(done, ms)),
+  online: true, hang: false,
+  // Speeds the clock up.
+  AbortSignal: { timeout: (ms) => { page.patience = ms; return AbortSignal.timeout(ms / 1000); } },
+  window: element(),
+  document: { ...element(), getElementById: element, createElement: element },
+  fetch: async (url, { body, signal }) => {
+    received.push(JSON.parse(body.get("events")));
+    if (page.hang) await new Promise((_, fail) => signal?.addEventListener("abort", fail));
+    if (!page.online) throw new Error("network down");
+    return { ok: true, json: async () => ({}) };
+  },
+};
+"""
+PROCTOR = """
+const made = {};
+const element = () => ({
+  append() {}, replaceChildren() {}, addEventListener() {}, setAttribute() {},
+  contains: () => false, clientWidth: 300,
+});
+const session = (id) => ({ id, student_id: id, name: id, started_at: 0, last_seen: 0,
+  ended_at: null, flags: 0, pending: 0, risk: 0, timeline: [], events: [] });
+const waiting = {};
+const page = {
+  sessionStorage: { getItem: () => "", setItem() {} },
+  document: { createElement: element, createElementNS: element,
+    getElementById: (id) => made[id] ??= element() },
+  answer: (id) => waiting[id]({ ...session(id), flags: [] }),
+  asked: async (id) => { while (!waiting[id]) await new Promise((done) => setTimeout(done, 1)); },
+  fetch: async (url) => {
+    const id = url.split("/").pop();
+    const data = id === "overview"
+      ? { now: 0, threshold: 0.6, signals: {}, sessions: [session("A"), session("B")] }
+      : await new Promise((done) => { waiting[id] = done; });
+    return { ok: true, json: async () => data };
+  },
+};
+"""
+
+
+def run_page(script: str, browser: str, steps: str):
+    """Load a page script into a stand-in browser and return what ``steps`` returns."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("needs Node.js")
+    command = [node, "-e", browser + LOAD, str(STATIC / script), steps]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def run_student(steps: str) -> list[list[dict]]:
+    """Event batches that left the exam page while ``steps`` ran."""
+    begin = 'session = { session_id: "s", token: "t" };'
+    return run_page("student.js", STUDENT, f"{begin} {steps}; return received;")
+
+
+def test_after_a_long_outage_the_server_knows_the_student_is_back():
+    """The queue is bounded; when it is full, the oldest events must go, not the latest."""
+    batches = run_student("""
+        online = false;
+        for (let i = 0; i < 20; i++) {
+          for (const type of ["blur", "tab_hidden", "tab_visible", "focus"]) log(type);
+          await sendSample(null);
+        }
+        online = true;
+        await sendSample(null);
+    """)
+    assert len(batches[-1]) <= 50
+    extractor = FeatureExtractor()
+    extractor.step(Observation(events=[e["type"] for e in batches[-1]]))
+    assert extractor.step(Observation())[FEATURES.index("tab_hidden")] == 0
+
+
+def test_an_event_keeps_its_number_when_it_is_sent_again():
+    first, again = run_student("""
+        log("paste");
+        online = false;
+        await sendSample(null);
+        online = true;
+        log("blur");
+        await sendSample(null);
+    """)
+    assert first == [{"type": "paste", "number": 1}]
+    assert again == [*first, {"type": "blur", "number": 2}]
+
+
+def test_a_request_that_never_ends_does_not_stop_the_monitoring():
+    batches = run_student("""
+        hang = true;
+        const stuck = sendSample(null);
+        await Promise.race([stuck, wait(1000)]);
+        hang = false;
+        await sendSample(null);
+    """)
+    assert len(batches) == 2
+
+
+def test_a_slow_upload_is_finished_before_the_page_or_the_server_gives_up():
+    begin = 'session = { session_id: "s", token: "t" };'
+    seconds = run_page("student.js", STUDENT, f"{begin} await sendSample(null); return patience") / 1000
+    sample = 2 * 48_000 * 2 + 35_000  # bytes: the page keeps up to 2 s of sound, plus an image
+    assert seconds > sample * 8 / 95_000  # a line with 95 kbit/s
+    assert seconds + 2 < MAX_GAP  # one lost request is not an outage
+
+
+def test_the_session_list_shows_silence_and_pauses():
+    texts = run_page("proctor.js", PROCTOR, """
+        const at = (values) => status({ last_seen: 100, ended_at: null, gaps: 0, ...values }, 102);
+        return [at({}), at({ gaps: 2 }), at({ last_seen: 60 }), at({ ended_at: 101 }), at({ ended_at: 700 })];
+    """)
+    assert texts == [
+        "live", "live, 2 long pauses", "no signal for 42 s", "ended", "ended 600 s after the last sample",
+    ]
+
+
+def test_a_late_answer_does_not_show_another_student_than_the_selected_one():
+    """The delete button acts on the selected session, so the page must show that one."""
+    title = run_page("proctor.js", PROCTOR, """
+        selected = "A";
+        const first = refresh();
+        await asked("A");
+        selected = "B";
+        const second = refresh();
+        await asked("B");
+        answer("B");
+        await second;
+        answer("A");
+        await first;
+        return $("detailTitle").textContent;
+    """)
+    assert title == "B (B)"

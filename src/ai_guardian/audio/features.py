@@ -19,6 +19,7 @@ FRAME = 400  # 25 ms
 HOP = 160  # 10 ms
 N_FFT = 512
 EPS = 1e-10
+NO_SIGNAL_DB = -90.0  # below one step of 16-bit sound: a muted or missing microphone
 
 
 def to_mono_16k(samples: np.ndarray, rate: int) -> np.ndarray:
@@ -28,7 +29,8 @@ def to_mono_16k(samples: np.ndarray, rate: int) -> np.ndarray:
         samples = (samples.astype(np.float32) - 128) / 128
     elif samples.dtype.kind == "i":
         samples = samples.astype(np.float32) / np.iinfo(samples.dtype).max
-    samples = samples.astype(np.float32)
+    # Float files can hold NaN or infinity; resampling would smear it over the chunk.
+    samples = np.nan_to_num(samples.astype(np.float32), posinf=0.0, neginf=0.0)
     if samples.ndim == 2:
         samples = samples.mean(axis=1)
     if rate <= 0:
@@ -89,20 +91,32 @@ class VoiceActivityDetector:
         self.margin_db, self.max_flatness = margin_db, max_flatness
         self.min_band, self.min_db = min_band, min_db
         self.floor_db: float | None = None
+        self._silent = True  # the last frame carried no signal
 
     def voiced(self, rms_db: np.ndarray, flatness: np.ndarray, band: np.ndarray) -> np.ndarray:
-        quiet = float(np.percentile(rms_db, 10))
-        if self.floor_db is None:
-            # Cap the first estimate so that starting mid-speech is not "silence".
-            self.floor_db = min(quiet, -40.0)
-        mask = (
-            (rms_db > max(self.floor_db + self.margin_db, self.min_db))
-            & (flatness < self.max_flatness)
-            & (band > self.min_band)
-        )
-        # Fall quickly to a quieter room, rise slowly so that speech stays speech.
-        rate = 0.5 if quiet < self.floor_db else 0.02
-        self.floor_db += rate * (quiet - self.floor_db)
+        silent = rms_db <= NO_SIGNAL_DB
+        gap_begins = (np.diff(silent.astype(int), prepend=int(self._silent)) == 1).any()
+        self._silent = bool(silent[-1])
+        mask = np.zeros(len(rms_db), bool)
+        if not silent.all():
+            quiet = float(np.percentile(rms_db[~silent], 10))
+            if self.floor_db is None:
+                # Cap the first estimate so that starting mid-speech is not "silence".
+                self.floor_db = min(quiet, -40.0)
+            mask = (
+                (rms_db > max(self.floor_db + self.margin_db, self.min_db))
+                & (flatness < self.max_flatness)
+                & (band > self.min_band)
+            )
+            if not silent.any():
+                # Fall quickly to a quieter room, rise slowly so that speech stays speech.
+                rate = 0.5 if quiet < self.floor_db else 0.02
+                self.floor_db += rate * (quiet - self.floor_db)
+        # Exact zeros say nothing about the room. They come from a mute, once, or from a
+        # noise gate, between all words. Each gap therefore pulls the floor down a little:
+        # one mute leaves room hum below it, while a gate soon sinks it far below speech.
+        if gap_begins and self.floor_db is not None:
+            self.floor_db += 0.2 * (self.min_db - self.margin_db - self.floor_db)
         return mask
 
 

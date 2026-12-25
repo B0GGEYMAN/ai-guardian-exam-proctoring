@@ -15,6 +15,7 @@ import numpy as np
 
 from .. import CLASSES, STEP_SECONDS
 from ..pipeline import FEATURES
+from .windows import WINDOW
 
 _COLUMN = {name: i for i, name in enumerate(FEATURES)}
 
@@ -103,22 +104,31 @@ class RiskEngine:
 
     def __init__(self, config: RiskConfig = RiskConfig()):
         self.config = config
+        self.reset()
+
+    def reset(self) -> None:
+        """Forget all evidence and flags; the settings stay."""
         self.smoothed = 0.0
         self.step_index = -1
         self.active: Flag | None = None
         self.flags: list[Flag] = []
-        self._over: deque[bool] = deque(maxlen=config.span)
-        self._proba: deque[np.ndarray] = deque(maxlen=config.span)
-        self._features: deque[np.ndarray] = deque(maxlen=config.span)
+        self._over: deque[bool] = deque(maxlen=self.config.span)
+        self._proba: deque[np.ndarray] = deque(maxlen=self.config.span)
+        self._features: deque[np.ndarray] = deque(maxlen=self.config.span)
 
     def set_threshold(self, threshold: float) -> None:
         self.config = RiskConfig(**{**asdict(self.config), "threshold": threshold})
 
     def update(self, proba: np.ndarray, features: np.ndarray) -> Flag | None:
         """Process one step; return the flag if one opened at this step."""
+        if not np.isfinite(proba).all():
+            raise ValueError("the scorer returned a probability that is not finite")
         self.step_index += 1
         cfg = self.config
-        risk = 1.0 - float(proba[0])
+        # Until the window is full it is padded with copies of the first step. Scale the
+        # risk by the real share, or one odd first image would count as eight.
+        real = min(1.0, (self.step_index + 1) / WINDOW)
+        risk = real * (1.0 - float(proba[0]))
         self.smoothed += cfg.smoothing * (risk - self.smoothed)
         self._over.append(risk >= cfg.threshold)
         self._proba.append(np.asarray(proba))

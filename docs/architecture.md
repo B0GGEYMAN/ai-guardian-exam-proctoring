@@ -56,12 +56,20 @@ maximum and last value of each feature, and no images.
 
 ## From scores to flags
 
-Risk is `1 - P(normal)`. `fusion/risk.py` then applies:
+Risk is `1 - P(normal)`. For the first 7 steps it is scaled by the real share of the
+window, which is still padded with copies of step one. This keeps one odd first image from
+raising a flag, but finds fewer incidents that are already under way at the start
+([measured](results.md#what-the-start-up-rule-costs)). `fusion/risk.py` then applies:
 
 1. **Smoothing:** an exponential moving average (newest step weighs 0.45).
 2. **Persistence:** at least 4 of the last 6 steps must be over the threshold.
 3. **Hysteresis:** an open flag closes only 0.2 below the threshold (or at half of it,
    if that is higher).
+
+The live server starts this evidence afresh after 30 s without a sample, so that a flag
+never spans a network outage. Such a pause is no evidence of cheating, but somebody could
+make pauses on purpose to keep evidence from adding up. Each one is therefore listed among
+the session's events ("no samples for 45 s") and counted in the proctor's session list.
 
 Each flag carries reasons built from the raw features, such as "phone-like object in
 5 of 6 steps (best confidence 0.81)", so that a proctor can check the claim.
@@ -71,7 +79,11 @@ Each flag carries reasons built from the raw features, such as "phone-like objec
 Flask and SQLite. Media is decoded in memory, reduced to features and dropped; the
 last eight 48x64 thumbnails per session stay in memory for the CNN. Analysis state is
 per process, so run **one** process with several threads, for example
-`waitress-serve --call ai_guardian.server:create_app`.
+`waitress-serve --inbuf-overflow=2097152 --call ai_guardian.server:create_app`. The first
+option keeps uploads in memory; Waitress otherwise buffers bodies over 512 KB in a
+temporary file. A session has at most one sample in analysis; a second one gets a 429.
+All events are scored, but at most 300 a minute are stored per session; the proctor sees an
+"event flood" entry when some were left out.
 
 | Route | Who | Purpose |
 |---|---|---|
@@ -87,6 +99,7 @@ per process, so run **one** process with several threads, for example
 Security choices: the proctor token comes from the environment and is compared in
 constant time; student codes and session tokens are random and stored only as hashes;
 failed attempts are rate limited per address (behind a reverse proxy, configure the
-forwarded address or all clients share one limit); image dimensions are checked before
+forwarded address or all clients share one limit), but a right student code always gets
+in, so that nobody can lock an exam room out; image dimensions are checked before
 decoding; bearer headers instead of cookies rule out CSRF; a strict content security
 policy allows no inline script.

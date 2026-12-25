@@ -116,10 +116,11 @@ def cmd_benchmark(args) -> None:
 
 
 def cmd_demo(args) -> None:
-    from .demo import read_source, run_demo
+    from .demo import read_source, refuse_input_as_output, run_demo
     from .fusion.risk import RiskConfig
     from .fusion.scorers import load_scorer
 
+    refuse_input_as_output(args.annotated, args.source, args.audio)
     name, observations = read_source(args.source, args.audio, args.seed)
     result = run_demo(
         name, observations, load_scorer(args.model), RiskConfig(threshold=args.threshold),
@@ -144,6 +145,8 @@ def cmd_add_student(args) -> None:
 
     if not STUDENT_ID.fullmatch(args.id) or not EMAIL.fullmatch(args.email):
         raise ValueError("invalid student id or email")
+    if not args.name.strip() or len(args.name) > 80 or not args.name.isprintable():
+        raise ValueError("the name must be 1 to 80 printable characters")
     code = Store(args.db).add_student(args.id, args.name, args.email)
     print(f"access code for {args.id}: {code}")
 
@@ -151,6 +154,8 @@ def cmd_add_student(args) -> None:
 def cmd_purge(args) -> None:
     from .server.store import Store
 
+    if not args.days >= 0:  # a negative age would match every session, and NaN none
+        raise ValueError("--days must be 0 or more")
     print(f"deleted {Store(args.db).purge(args.days)} sessions older than {args.days:g} days")
 
 

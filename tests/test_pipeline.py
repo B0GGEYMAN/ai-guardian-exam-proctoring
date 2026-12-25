@@ -25,6 +25,12 @@ def test_unavailable_face_model_differs_from_no_face():
     assert seen["face_known"] == 1 and seen["face_count"] == 0
 
 
+def test_a_broken_reading_counts_as_missing():
+    face = FaceState(available=True, count=1, yaw=float("nan"), pitch=float("inf"))
+    row = named(FeatureExtractor().step(Observation(face=face)))
+    assert row["face_yaw_abs"] == 0 and row["face_pitch"] == 0 and row["face_count"] == 1
+
+
 def test_app_state_persists_until_cleared():
     extractor = FeatureExtractor()
     script = [["tab_hidden"], [], ["tab_visible"], [], ["blur", "focus"], [], ["blocked_app"], [], ["app_clear"]]
@@ -69,6 +75,35 @@ def test_loader_rejects_bad_labels_and_events(tmp_path):
         load_observations(tmp_path / "s")
     with pytest.raises(FileNotFoundError):
         load_dataset(tmp_path / "s")
+
+
+@pytest.mark.parametrize(
+    "name,text",
+    [
+        ("events.jsonl", '{"type": "paste"}\n'),
+        ("events.jsonl", '[1]\n'),
+        ("events.jsonl", '{"t": 1e999, "type": "paste"}\n'),
+        ("labels.csv", "start,end,label\n0,1,phone\n"),
+        ("labels.csv", "start_s,end_s,label\n0\n"),
+        ("detections.jsonl", '{"objects": []}\n'),
+    ],
+)
+def test_loader_names_the_file_with_a_mistake(tmp_path, name, text):
+    observations, labels = generate_observations(5, steps=4)
+    save_session(tmp_path / "s", observations, labels, {"session_id": "s"})
+    (tmp_path / "s" / name).write_text(text)
+    with pytest.raises(ValueError, match=name):
+        load_observations(tmp_path / "s")
+
+
+def test_a_typo_in_the_labels_is_reported_before_the_analysis(tmp_path, monkeypatch):
+    observations, labels = generate_observations(5, steps=4)
+    for name in ("a", "b"):
+        save_session(tmp_path / name, observations, labels, {"session_id": name})
+    (tmp_path / "b" / "labels.csv").write_text("start_s,end_s,label\n0,1,fone\n")
+    monkeypatch.setattr(FeatureExtractor, "step", lambda *_: pytest.fail("analysed first"))
+    with pytest.raises(ValueError, match="b.labels.csv: unknown label 'fone'"):
+        load_dataset(tmp_path)
 
 
 def test_label_runs():

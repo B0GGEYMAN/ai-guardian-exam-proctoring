@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import secrets
 import sqlite3
 import time
-from contextlib import contextmanager
+import unicodedata
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 SCHEMA = """
@@ -47,10 +49,21 @@ def digest(secret: str) -> str:
     return hashlib.sha256(secret.encode()).hexdigest()
 
 
+def plain(text: str) -> str:
+    """Form for comparing names: accents composed, spacing and case ignored."""
+    return " ".join(unicodedata.normalize("NFC", text).split()).casefold()
+
+
 class Store:
     def __init__(self, path: str | Path):
         self.path = str(path)
         Path(path).parent.mkdir(parents=True, exist_ok=True)
+        # Readable by the owner only; SQLite gives new side files the same mode. The mode of
+        # a file made by an older version, or beside it, has to be changed.
+        Path(path).touch(mode=0o600)
+        for name in (self.path, f"{self.path}-wal", f"{self.path}-shm"):
+            with suppress(OSError):  # no such file, not ours, or a disk without modes
+                os.chmod(name, 0o600)
         with self._db() as db:
             db.execute("PRAGMA journal_mode = WAL")
             db.executescript(SCHEMA)
@@ -90,8 +103,8 @@ class Store:
         valid = hmac.compare_digest(expected, digest(code))
         return bool(
             valid and rows
-            and rows[0]["name"].casefold() == name.casefold()
-            and rows[0]["email"].casefold() == email.casefold()
+            and plain(rows[0]["name"]) == plain(name)
+            and plain(rows[0]["email"]) == plain(email)
         )
 
     # sessions
@@ -120,13 +133,23 @@ class Store:
             db.execute("UPDATE sessions SET ended_at=? WHERE id=?", (time.time(), session_id))
 
     def sessions(self) -> list[dict]:
+        """Sessions seen in the last minute, then all with a flag to review, then the newest.
+
+        Closing the tab does not end a session, so "not ended" does not mean "running".
+        """
         return self._rows(
             "SELECT s.id, s.student_id, t.name, s.started_at, s.last_seen, s.ended_at, "
             "(SELECT COUNT(*) FROM flags f WHERE f.session_id=s.id) AS flags, "
             "(SELECT COUNT(*) FROM flags f WHERE f.session_id=s.id AND f.review='pending') "
             "AS pending, "
+            "(SELECT COUNT(*) FROM events e WHERE e.session_id=s.id AND e.type='no_samples') "
+            "AS gaps, "
             "(SELECT risk FROM timeline r WHERE r.session_id=s.id ORDER BY ts DESC LIMIT 1) AS risk "
-            "FROM sessions s JOIN students t ON t.id=s.student_id ORDER BY s.started_at DESC LIMIT 200"
+            "FROM sessions s JOIN students t ON t.id=s.student_id "
+            "ORDER BY s.ended_at IS NULL AND s.last_seen > ? DESC, pending > 0 DESC, "
+            "s.started_at DESC LIMIT 200 + "
+            "(SELECT COUNT(DISTINCT session_id) FROM flags WHERE review='pending')",
+            time.time() - 60,
         )
 
     def session_detail(self, session_id: str, points: int = 600) -> dict | None:

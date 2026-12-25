@@ -45,7 +45,9 @@ ai-guardian evaluate models/cnn_lstm.keras --sessions 30 --seed 1000
 
 Threshold 0.60. The CNN-LSTM misses far fewer incidents but raises more false flags. Its weakest
 class is also `looking_away` (F1 0.678). This is a single run, so small differences are not
-meaningful, and the frames are cartoon scenes, which are much easier than real video.
+meaningful, and the frames are cartoon scenes, which are much easier than real video. The CNN-LSTM
+row was measured before the risk of a session's first 7 steps was scaled down, so its full-gate
+numbers may differ slightly today.
 
 ## Three repeats, threshold 0.60
 
@@ -78,11 +80,59 @@ How to read this:
   falls inside a flag. A false flag here means one that touches no incident at all;
   the "normal time flagged" column shows this side of the trade.
 - For the rules, whose scores are already window averages, the gate changes little
-  (9 to 6, 12 to 8 and 14 to 10 false flags).
+  (9 to 6, 12 to 8 and 14 to 8 false flags).
 - `looking_away` is the weakest class (F1 0.56 in repeat 0). It rests almost entirely
   on noisy head pose, and short glances are deliberately labelled normal.
 - Without the simulated detector columns, macro F1 falls from 0.780 to 0.618, so the
   headline depends heavily on how good the real detectors are.
+
+## What the start-up rule costs
+
+In a session's first 7 steps the window is padded with copies of the first step, so the gate
+scales the risk down by the real share of the window. That removes false flags at the start,
+but it also hides real incidents there. The tables on this page **cannot show that cost**:
+no synthetic incident begins before step 9. They only show the benefit, one false flag less in
+five of the rules' rows in repeat 0. The "ungated" rows do not use the scaling, so the gate gets
+the credit for it.
+
+To measure the cost, each test session of repeat 0 was cut so that it begins exactly at an
+incident, once for each of the 71 incidents (threshold 0.60, full gate):
+
+| incidents found when the session begins with one | without the scaling | with it (current) |
+|---|---|---|
+| rules | 0.972 | 0.915 |
+| random forest baseline | 0.775 | 0.676 |
+
+A risk of 1.0 from the first step on is flagged at step 8 (4 s) instead of step 4 (2 s), and the
+flag begins 2 s into the session instead of at its start. The live server applies the same rule
+again after every pause of more than 30 s. The CNN-LSTM was not measured.
+
+<details><summary>Code</summary>
+
+```python
+from ai_guardian.fusion import risk
+from ai_guardian.fusion.model import predict_session
+from ai_guardian.fusion.scorers import load_scorer
+from ai_guardian.sessions import SessionData, label_runs
+from ai_guardian.synthetic import synthetic_dataset
+
+cuts = [
+    SessionData("cut", s.features[start:], s.frames[start:], s.labels[start:])
+    for s in synthetic_dataset(30, seed=1000)
+    for start, _ in label_runs(s.labels > 0) if s.labels[start]
+]
+for model in (None, "models/baseline.joblib"):
+    scorer = load_scorer(model)
+    for risk.WINDOW in (1, 8):  # 1 switches the scaling off
+        found = 0
+        for cut in cuts:
+            _, end = label_runs(cut.labels > 0)[0]
+            flags = risk.gate(predict_session(scorer, cut), cut.features)
+            found += any(flag.start < end for flag in flags)
+        print(scorer.name, risk.WINDOW, f"{found / len(cuts):.3f} of {len(cuts)}")
+```
+
+</details>
 
 ## Full tables, repeat 0
 
@@ -102,15 +152,15 @@ Step accuracy 0.817 (always answering the most common class: 0.719), balanced ac
 | threshold | alerting | flags | false flags | false/hour | flag precision | incidents found | normal time flagged |
 |---|---|---|---|---|---|---|---|
 | 0.50 | ungated | 86 | 13 | 26.0 | 0.849 | 0.972 of 71 | 12.4% |
-| 0.50 | smoothing only | 79 | 11 | 22.0 | 0.861 | 0.958 of 71 | 14.4% |
-| 0.50 | persistence only | 78 | 10 | 20.0 | 0.872 | 0.930 of 71 | 12.1% |
-| 0.50 | full gate | 75 | 10 | 20.0 | 0.867 | 0.944 of 71 | 18.9% |
+| 0.50 | smoothing only | 78 | 10 | 20.0 | 0.872 | 0.958 of 71 | 14.3% |
+| 0.50 | persistence only | 77 | 9 | 18.0 | 0.883 | 0.930 of 71 | 12.0% |
+| 0.50 | full gate | 74 | 9 | 18.0 | 0.878 | 0.944 of 71 | 18.6% |
 | 0.60 | ungated | 88 | 9 | 18.0 | 0.898 | 0.958 of 71 | 9.4% |
-| 0.60 | smoothing only | 76 | 8 | 16.0 | 0.895 | 0.901 of 71 | 11.2% |
+| 0.60 | smoothing only | 75 | 7 | 14.0 | 0.907 | 0.901 of 71 | 11.1% |
 | 0.60 | persistence only | 75 | 6 | 12.0 | 0.920 | 0.901 of 71 | 9.1% |
 | 0.60 | full gate | 69 | 6 | 12.0 | 0.913 | 0.901 of 71 | 14.7% |
 | 0.70 | ungated | 79 | 7 | 14.0 | 0.911 | 0.887 of 71 | 8.3% |
-| 0.70 | smoothing only | 67 | 8 | 16.0 | 0.881 | 0.817 of 71 | 9.5% |
+| 0.70 | smoothing only | 66 | 7 | 14.0 | 0.894 | 0.817 of 71 | 9.5% |
 | 0.70 | persistence only | 63 | 6 | 12.0 | 0.905 | 0.803 of 71 | 8.2% |
 | 0.70 | full gate | 62 | 5 | 10.0 | 0.919 | 0.817 of 71 | 12.8% |
 | 0.80 | ungated | 69 | 6 | 12.0 | 0.913 | 0.803 of 71 | 7.2% |

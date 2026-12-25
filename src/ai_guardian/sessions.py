@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import csv
 import json
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,6 +28,9 @@ from .audio import load_wav
 from .audio.features import SAMPLE_RATE
 from .pipeline import EVENT_TYPES, FEATURES, THUMBNAIL, FeatureExtractor, Observation, thumbnail
 from .vision import Detection, FaceState
+
+# What a wrong line in a hand-made file raises.
+_MISTAKES = (ValueError, KeyError, TypeError, OverflowError)
 
 
 @dataclass
@@ -70,71 +73,97 @@ def _read_events(path: Path, step_seconds: float) -> dict[int, list[str]]:
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip():
             continue
-        row = json.loads(line)
-        if row.get("type") not in EVENT_TYPES:
-            raise ValueError(f"{path}:{number}: unknown event type {row.get('type')!r}")
-        events.setdefault(int(float(row["t"]) / step_seconds), []).append(row["type"])
+        try:
+            row = json.loads(line)
+            kind, step = row["type"], int(float(row["t"]) / step_seconds)
+        except _MISTAKES as exc:
+            raise ValueError(f"{path}:{number}: not a valid event ({exc!r})") from exc
+        if kind not in EVENT_TYPES:
+            raise ValueError(f"{path}:{number}: unknown event type {kind!r}")
+        events.setdefault(step, []).append(kind)
     return events
 
 
-def _read_labels(path: Path, steps: int, step_seconds: float) -> np.ndarray:
-    labels = np.zeros(steps, np.int64)
+def _read_labels(path: Path) -> list[tuple[float, float, int]]:
+    """(start, end, class) in seconds for every row."""
+    incidents = []
     if not path.exists():
-        return labels
-    centres = (np.arange(steps) + 0.5) * step_seconds
+        return incidents
     with path.open(newline="", encoding="utf-8") as handle:
         for row in csv.DictReader(handle):
-            if row["label"] not in CLASSES:
-                raise ValueError(f"{path}: unknown label {row['label']!r}")
-            inside = (centres >= float(row["start_s"])) & (centres < float(row["end_s"]))
-            labels[inside] = CLASSES.index(row["label"])
+            try:
+                label, start, end = row["label"], float(row["start_s"]), float(row["end_s"])
+            except _MISTAKES as exc:
+                raise ValueError(f"{path}: need start_s, end_s and label ({exc!r})") from exc
+            if label not in CLASSES:
+                raise ValueError(f"{path}: unknown label {label!r}")
+            incidents.append((start, end, CLASSES.index(label)))
+    return incidents
+
+
+def _step_labels(incidents: list[tuple[float, float, int]], steps: int) -> np.ndarray:
+    labels = np.zeros(steps, np.int64)
+    centres = (np.arange(steps) + 0.5) * STEP_SECONDS
+    for start, end, label in incidents:
+        labels[(centres >= start) & (centres < end)] = label
     return labels
 
 
-def _parse_detections(line: str) -> tuple[list[Detection], FaceState]:
-    row = json.loads(line)
-    objects = [Detection(d["label"], float(d["confidence"])) for d in row["objects"]]
-    return objects, FaceState(**row["face"])
+def _read_detections(path: Path) -> list[tuple[list[Detection], FaceState]]:
+    detections = []
+    if not path.exists():
+        return detections
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+            objects = [Detection(d["label"], float(d["confidence"])) for d in row["objects"]]
+            detections.append((objects, FaceState(**row["face"])))
+        except _MISTAKES as exc:
+            raise ValueError(f"{path}:{number}: not a valid detection ({exc!r})") from exc
+    return detections
 
 
-def load_observations(folder: str | Path) -> tuple[dict, list[Observation], np.ndarray]:
-    """Read a session folder into (meta, observations, labels)."""
-    folder = Path(folder)
-    meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+def read_meta(folder: str | Path) -> dict:
+    meta = json.loads((Path(folder) / "meta.json").read_text(encoding="utf-8"))
     step = float(meta.get("step_seconds", STEP_SECONDS))
     if abs(step - STEP_SECONDS) > 1e-9:
         raise ValueError(f"{folder}: step_seconds must be {STEP_SECONDS}, got {step}")
+    return meta
+
+
+def iter_observations(folder: str | Path) -> Iterator[Observation]:
+    """Read a session step by step: the frames of a whole exam do not fit in memory."""
+    folder = Path(folder)
     video = next((folder / n for n in ("video.mp4", "video.avi") if (folder / n).exists()), None)
     if video is None:
         raise FileNotFoundError(f"{folder}: no video.mp4 or video.avi")
-    frames = list(video_steps(video, step))
-    steps, size = len(frames), int(SAMPLE_RATE * step)
+    size = int(SAMPLE_RATE * STEP_SECONDS)
     audio = load_wav(folder / "audio.wav") if (folder / "audio.wav").exists() else None
     screen_path = next(
         (folder / n for n in ("screen.mp4", "screen.avi") if (folder / n).exists()), None
     )
-    screens = list(video_steps(screen_path, step)) if screen_path else []
-    events = _read_events(folder / "events.jsonl", step)
-    cached = folder / "detections.jsonl"
-    detections = (
-        [_parse_detections(x) for x in cached.read_text(encoding="utf-8").splitlines() if x.strip()]
-        if cached.exists()
-        else []
-    )
-    observations = []
-    for t in range(steps):
+    screens = video_steps(screen_path) if screen_path else iter(())
+    events = _read_events(folder / "events.jsonl", STEP_SECONDS)
+    detections = _read_detections(folder / "detections.jsonl")
+    for t, frame in enumerate(video_steps(video)):
         objects, face = detections[t] if t < len(detections) else (None, None)
-        observations.append(
-            Observation(
-                frame=frames[t],
-                audio=audio[t * size : (t + 1) * size] if audio is not None else None,
-                screen=screens[t] if t < len(screens) else None,
-                events=events.get(t, []),
-                detections=objects,
-                face=face,
-            )
+        yield Observation(
+            frame=frame,
+            audio=audio[t * size : (t + 1) * size] if audio is not None else None,
+            screen=next(screens, None),
+            events=events.get(t, []),
+            detections=objects,
+            face=face,
         )
-    return meta, observations, _read_labels(folder / "labels.csv", steps, step)
+
+
+def load_observations(folder: str | Path) -> tuple[dict, list[Observation], np.ndarray]:
+    """Read a short session folder at once into (meta, observations, labels)."""
+    meta, observations = read_meta(folder), list(iter_observations(folder))
+    incidents = _read_labels(Path(folder) / "labels.csv")
+    return meta, observations, _step_labels(incidents, len(observations))
 
 
 def save_session(
@@ -195,17 +224,20 @@ def label_runs(values: np.ndarray) -> list[tuple[int, int]]:
 
 
 def extract(
-    session_id: str, observations: list[Observation], labels: np.ndarray, detector=None, faces=None
+    session_id: str, observations: Iterable[Observation], labels: np.ndarray | None = None,
+    detector=None, faces=None,
 ) -> SessionData:
-    """Run the feature extractor over a whole session."""
+    """Run the feature extractor over a whole session; without labels all steps are normal."""
     extractor = FeatureExtractor(detector, faces)
-    features = [extractor.step(o) for o in observations]
-    frames = [thumbnail(o.frame) for o in observations]
+    features, frames = [], []
+    for o in observations:
+        features.append(extractor.step(o))
+        frames.append(thumbnail(o.frame))
     return SessionData(
         session_id,
         np.array(features, np.float32).reshape(-1, len(FEATURES)),
         np.array(frames, np.uint8).reshape(-1, THUMBNAIL[1], THUMBNAIL[0], 3),
-        np.asarray(labels, np.int64),
+        np.zeros(len(features), np.int64) if labels is None else np.asarray(labels, np.int64),
     )
 
 
@@ -214,10 +246,12 @@ def load_dataset(root: str | Path, detector=None, faces=None) -> list[SessionDat
     folders = sorted(p.parent for p in Path(root).glob("*/meta.json"))
     if not folders:
         raise FileNotFoundError(f"no session folders with meta.json under {root}")
+    # Read all labels first: a typo should not surface after hours of video analysis.
+    incidents = [_read_labels(folder / "labels.csv") for folder in folders]
     out = []
-    for folder in folders:
-        meta, observations, labels = load_observations(folder)
-        out.append(
-            extract(meta.get("session_id", folder.name), observations, labels, detector, faces)
-        )
+    for folder, rows in zip(folders, incidents):
+        name = read_meta(folder).get("session_id", folder.name)
+        data = extract(name, iter_observations(folder), None, detector, faces)
+        data.labels = _step_labels(rows, len(data))
+        out.append(data)
     return out

@@ -6,7 +6,9 @@ import struct
 import threading
 import time
 from collections import OrderedDict, deque
+from collections.abc import Sequence
 from contextlib import contextmanager
+from typing import NamedTuple
 
 import cv2
 import numpy as np
@@ -21,10 +23,17 @@ MAX_PIXELS = 1920 * 1200
 MAX_SCANS = 32  # progressive files have about 10; each scan costs a pass over the image
 MIN_INTERVAL = 0.2  # seconds between samples of one session
 MAX_GAP = 10.0  # seconds without a sample after which earlier evidence no longer counts
+MAX_EVENTS = 300  # per session and minute
 
 
 class TooFast(Exception):
-    """The client sent samples faster than the analysis step allows."""
+    """The client sent samples or events faster than an honest page would."""
+
+
+class Event(NamedTuple):
+    type: str
+    detail: str = ""
+    number: int | None = None  # counts up in the exam page; the desktop agent sends none
 
 
 def jpeg_size(data: bytes) -> tuple[int, int] | None:
@@ -92,6 +101,8 @@ class LiveSession:
         self.pending: deque[str] = deque(maxlen=200)
         self.lock = threading.Lock()
         self._last = -MIN_INTERVAL
+        self._last_event = 0  # highest event number stored
+        self._event_times: deque[float] = deque(maxlen=MAX_EVENTS)
         # When each recent step came in, on a clock that nobody can set back.
         self._steps: deque[float] = deque(maxlen=self.engine.config.span)
         self._flag: tuple[Flag, int] | None = None  # (engine flag, database row)
@@ -125,8 +136,19 @@ class LiveSession:
         finally:
             self.lock.release()
 
-    def process(self, obs: Observation) -> None:
-        """Analyse one step, then store its score and any flag change (inside ``turn``)."""
+    def count_events(self, count: int) -> None:
+        """Refuse a flood that would fill the disk and bury what the proctor should see."""
+        now, times = time.monotonic(), self._event_times
+        if count and len(times) == times.maxlen and now - times[0] < 60:
+            raise TooFast
+        times.extend([now] * count)
+
+    def process(self, obs: Observation, events: Sequence[Event] = ()) -> None:
+        """Analyse one step, then store its events, score and flag changes (inside ``turn``)."""
+        # The page sends events again when a reply is lost; they must not count twice.
+        events = [e for e in events if e.number is None or e.number > self._last_event]
+        self.count_events(len(events))
+        obs.events += [e.type for e in events]
         now, tick = time.time(), time.monotonic()
         if self._steps and tick - self._steps[-1] > MAX_GAP:
             self._start_over()
@@ -156,6 +178,9 @@ class LiveSession:
         self.store.add_point(
             self.session_id, now, self.engine.smoothed, CLASSES[int(proba.argmax())]
         )
+        if events:
+            self.store.add_events(self.session_id, [(e.type, e.detail) for e in events])
+            self._last_event = max(self._last_event, *(e.number or 0 for e in events))
 
 
 class LiveSessions:

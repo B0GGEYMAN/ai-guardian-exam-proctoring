@@ -23,7 +23,7 @@ from werkzeug.exceptions import HTTPException
 from ..audio.features import to_mono_16k
 from ..fusion.scorers import load_scorer
 from ..pipeline import EVENT_TYPES, Observation
-from .live import LiveSessions, TooFast, decode_jpeg
+from .live import Event, LiveSessions, TooFast, decode_jpeg
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -125,14 +125,17 @@ def _student_fields(body: dict) -> tuple[str, str, str]:
     return student_id, name, email
 
 
-def _parse_events(raw) -> list[tuple[str, str]]:
+def _parse_events(raw) -> list[Event]:
     if not isinstance(raw, list) or len(raw) > 50:
         abort(400, "events must be a list of at most 50 items")
     events = []
     for item in raw:
         if not isinstance(item, dict) or item.get("type") not in EVENT_TYPES:
             abort(400, "unknown event type")
-        events.append((item["type"], _text(item, "detail", 80, required=False)))
+        number = item.get("number")
+        if number is not None and (type(number) is not int or number < 1):
+            abort(400, "event number must be a positive integer")
+        events.append(Event(item["type"], _text(item, "detail", 80, required=False), number))
     return events
 
 
@@ -283,25 +286,28 @@ def create_app(settings: Settings | None = None, detector=None, faces=None) -> F
         session = live.get(session_id, threshold())
         try:
             with session.turn():
-                session.process(Observation(
-                    frame=_parse_image("frame"), audio=_parse_audio(),
-                    screen=_parse_image("screen"), events=[kind for kind, _ in events],
-                ))
+                observation = Observation(
+                    frame=_parse_image("frame"), audio=_parse_audio(), screen=_parse_image("screen")
+                )
+                session.process(observation, events)
         except TooFast:
             abort(429, "samples are arriving too fast")
         except sqlite3.IntegrityError:  # the proctor deleted the session in the meantime
             live.drop(session_id)
             abort(401, "unknown or ended session")
-        if events:
-            store.add_events(session_id, events)
         return jsonify(status="ok")
 
     @app.post("/api/sessions/<session_id>/events")
     @student_session
     def add_events(session_id):
         events = _parse_events(_json_body().get("events"))
-        store.add_events(session_id, events)
-        live.get(session_id, threshold()).pending.extend(kind for kind, _ in events)
+        session = live.get(session_id, threshold())
+        try:
+            session.count_events(len(events))
+        except TooFast:
+            abort(429, "events are arriving too fast")
+        store.add_events(session_id, [(e.type, e.detail) for e in events])
+        session.pending.extend(e.type for e in events)
         return jsonify(status="ok", stored=len(events))
 
     @app.get("/api/sessions/<session_id>/events")

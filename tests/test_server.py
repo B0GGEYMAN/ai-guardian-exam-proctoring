@@ -266,7 +266,32 @@ def test_events_are_logged_and_drive_risk(client, session):
     assert client.get(path, headers=session[1]).json[0]["detail"] == "anydesk"
 
 
+def test_events_sent_again_after_a_lost_reply_count_once(client, session):
+    """The page cannot tell a lost request from a lost reply, so it sends events again."""
+    path = f"/api/sessions/{session[0]}/events"
+    first = {"type": "paste", "number": 1}
+    for batch in ([first], [first, {"type": "blur", "number": 2}]):
+        data = {"events": json.dumps(batch)}
+        reply = client.post(f"/api/sessions/{session[0]}/sample", data=data, headers=session[1])
+        assert reply.status_code == 200
+    assert [e["type"] for e in client.get(path, headers=session[1]).json] == ["blur", "paste"]
+
+
+def test_event_flood_is_refused(client, session, app):
+    path = f"/api/sessions/{session[0]}/events"
+    body = {"events": [{"type": "focus", "detail": "x" * 80}] * 50}
+    codes = [client.post(path, json=body, headers=session[1]).status_code for _ in range(20)]
+    assert codes[0] == 200 and codes[-1] == 429
+    assert send(client, session, events=["focus"]).status_code == 429
+    assert send(client, session).status_code == 200  # monitoring itself goes on
+    assert len(app.extensions["guardian"]["store"].events(session[0], limit=5000)) <= 300
+
+
 def test_bad_samples_are_rejected(client, session):
+    for number in (0, -1, "1", True, 1.5):
+        data = {"events": json.dumps([{"type": "paste", "number": number}])}
+        reply = client.post(f"/api/sessions/{session[0]}/sample", data=data, headers=session[1])
+        assert reply.status_code == 400
     assert send(client, session, frame=b"not a jpeg").status_code == 400
     assert send(client, session, events=["hack"]).status_code == 400
     assert send(client, session, audio=b"\0" * 3).status_code == 400

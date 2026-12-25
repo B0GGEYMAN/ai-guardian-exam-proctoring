@@ -1,7 +1,7 @@
 const $ = (id) => document.getElementById(id);
-const STEP_MS = 500;
+const STEP_MS = 500, MAX_QUEUE = 50;
 let session = null, busy = false, timer = null, audioContext = null;
-let queue = [], pcm = [], pcmLength = 0;
+let queue = [], eventNumber = 0, pcm = [], pcmLength = 0;
 const streams = [];
 
 const say = (text) => { $("message").textContent = text; };
@@ -20,7 +20,8 @@ async function api(path, options = {}) {
 
 function log(type) {
   if (!session) return;
-  if (queue.length < 50) queue.push({ type });
+  // When the queue is full, the latest events must stay: they say that the student is back.
+  queue = [...queue, { type, number: ++eventNumber }].slice(-MAX_QUEUE);
   const item = document.createElement("li");
   item.textContent = `${new Date().toLocaleTimeString()}: ${type.replaceAll("_", " ")}`;
   $("events").prepend(item);
@@ -65,7 +66,7 @@ function jpeg(video, width) {
 async function sendSample(screenVideo) {
   if (busy || !session) return;
   busy = true;
-  const events = queue.splice(0, 50);
+  const events = queue.splice(0);
   try {
     const form = new FormData();
     const frame = await jpeg($("preview"), 480);
@@ -82,7 +83,7 @@ async function sendSample(screenVideo) {
     $("status").textContent = "Monitoring is on";
   } catch (error) {
     if (error.status === 401) return stop("This session has ended.");
-    queue = [...events, ...queue].slice(0, 50); // keep events for the next try
+    queue = [...events, ...queue].slice(-MAX_QUEUE); // keep events for the next try
     if (error.status !== 429) $("status").textContent = `Connection problem, retrying (${error.message})`;
   } finally {
     busy = false;

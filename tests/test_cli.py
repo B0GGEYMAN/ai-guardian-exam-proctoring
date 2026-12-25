@@ -1,9 +1,13 @@
 import json
+import tracemalloc
 
 import cv2
+import numpy as np
 import pytest
 
 from ai_guardian.cli import main
+from ai_guardian.demo import read_source, run_demo
+from ai_guardian.fusion.scorers import RuleScorer
 from ai_guardian.server.store import Store
 
 SMALL = ["--sessions", "3", "--steps", "40", "--jobs", "1"]
@@ -27,6 +31,31 @@ def test_synth_train_evaluate_demo(tmp_path, capsys):
     command = ["demo", str(folder / "video.avi"), "--audio", str(folder / "audio.wav")]
     assert main(command) == 0
     assert json.loads(capsys.readouterr().out)["scorer"] == "rules"
+
+
+@pytest.mark.parametrize("folder", [False, True])
+def test_a_long_video_does_not_have_to_fit_in_memory(tmp_path, folder):
+    frames, size = 60, (1280, 720)
+    session = tmp_path / "s"
+    session.mkdir()
+    (session / "meta.json").write_text("{}")
+    writer = cv2.VideoWriter(
+        str(session / "video.avi"), cv2.VideoWriter_fourcc(*"MJPG"), 2, size
+    )
+    for i in range(frames):
+        writer.write(np.full((size[1], size[0], 3), i, np.uint8))
+    writer.release()
+    source = session if folder else session / "video.avi"
+    tracemalloc.start()
+    try:
+        name, observations = read_source(str(source))
+        result = run_demo(name, observations, RuleScorer(), annotated=str(tmp_path / "o.mp4"))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert result["seconds"] == frames / 2
+    assert peak < frames * size[0] * size[1] * 3 / 4
+    assert cv2.VideoCapture(str(tmp_path / "o.mp4")).get(cv2.CAP_PROP_FRAME_COUNT) == frames
 
 
 def test_demo_flags_something_in_synthetic_data(capsys):

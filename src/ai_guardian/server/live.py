@@ -101,7 +101,8 @@ class LiveSession:
         self.pending: deque[str] = deque(maxlen=200)
         self.lock = threading.Lock()
         self._last = -MIN_INTERVAL
-        self._last_event = 0  # highest event number stored
+        # Numbers of the latest events; more than the page can have on its way at once.
+        self._seen: deque[int] = deque(maxlen=200)
         self._events_lock = threading.Lock()
         self._event_times: deque[float] = deque()  # of the events stored in the last minute
         self._flooded = float("-inf")  # when an event was last left out
@@ -161,7 +162,7 @@ class LiveSession:
     def process(self, obs: Observation, events: Sequence[Event] = ()) -> None:
         """Analyse one step, then store its events, score and flag changes (inside ``turn``)."""
         # The page sends events again when a reply is lost; they must not count twice.
-        events = [e for e in events if e.number is None or e.number > self._last_event]
+        events = [e for e in events if e.number is None or e.number not in self._seen]
         obs.events += [e.type for e in events]
         now, tick = time.time(), time.monotonic()
         if self._steps and tick - self._steps[-1] > MAX_GAP:
@@ -194,7 +195,7 @@ class LiveSession:
         )
         if events:
             self.store_events(events)
-            self._last_event = max(self._last_event, *(e.number or 0 for e in events))
+            self._seen.extend(e.number for e in events if e.number is not None)
 
 
 class LiveSessions:

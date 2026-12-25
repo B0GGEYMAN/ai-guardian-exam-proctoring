@@ -279,6 +279,15 @@ def test_events_sent_again_after_a_lost_reply_count_once(client, session):
     assert [e["type"] for e in client.get(path, headers=session[1]).json] == ["blur", "paste"]
 
 
+def test_one_odd_event_number_does_not_silence_the_next_events(client, session):
+    for number, kind in ((10**15, "paste"), (1, "tab_hidden")):
+        data = {"events": json.dumps([{"type": kind, "number": number}])}
+        reply = client.post(f"/api/sessions/{session[0]}/sample", data=data, headers=session[1])
+        assert reply.status_code == 200
+    logged = client.get(f"/api/sessions/{session[0]}/events", headers=session[1]).json
+    assert [e["type"] for e in logged] == ["tab_hidden", "paste"]
+
+
 def phone_flags(client):
     return [f for f in client.get("/detections", headers=PROCTOR).json if f["label"] == "phone"]
 

@@ -84,6 +84,12 @@ This total is never a flag and never changes a score, because an honest student 
 connection looks the same: a slow line needs up to 20 s for one sample. A covered camera or
 a completely dark room also counts as not seen.
 
+If samples keep coming for 30 s without a new picture, the session's events also list
+"camera still", once each time. It is not scored either. The student page checks the camera
+before every sample. When the camera has stopped, for example because it was unplugged, the
+page stops too, says so, and shows the check-in form to start again. When a shared screen
+stops, it says so and goes on without it, because sharing is optional.
+
 Each flag carries reasons built from the raw features, such as "phone-like object in
 5 of 6 steps (best confidence 0.81)", so that a proctor can check the claim.
 

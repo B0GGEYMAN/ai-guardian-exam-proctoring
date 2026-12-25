@@ -111,6 +111,7 @@ class LiveSession:
         # When each recent step came in, on a clock that nobody can set back.
         self._steps: deque[float] = deque(maxlen=self.engine.config.span)
         self._picture: int | None = None  # hash of the last camera picture
+        self._still_since = time.monotonic()  # when it was new; infinite once reported
         self._flag: tuple[Flag, int] | None = None  # (engine flag, database row)
 
     def _start_over(self) -> None:
@@ -162,16 +163,23 @@ class LiveSession:
             self.store.add_events(self.session_id, kept + notice)
         return len(kept)
 
-    def _is_new(self, frame: np.ndarray | None) -> bool:
-        """Whether this picture differs from the last one.
+    def _is_new(self, frame: np.ndarray | None, tick: float) -> bool:
+        """Whether this picture differs from the last one; tell the proctor if none does.
 
         No two pictures from a live camera are equal, because of its noise. A stopped one
         gives the same picture for ever.
         """
-        if frame is None or (picture := hash(frame.tobytes())) == self._picture:
-            return False
-        self._picture = picture
-        return True
+        picture = self._picture if frame is None else hash(frame.tobytes())
+        if picture != self._picture:
+            self._picture, self._still_since = picture, tick
+            return True
+        if tick - self._still_since > MAX_GAP:
+            # Only listed, never scored: a covered camera or a dark room looks the same.
+            self.store.add_events(
+                self.session_id, [("camera_still", f"no new picture for {MAX_GAP:.0f} s")]
+            )
+            self._still_since = float("inf")
+        return False
 
     def process(self, obs: Observation, events: Sequence[Event] = ()) -> None:
         """Analyse one step, then store its events, score and flag changes (inside ``turn``)."""
@@ -209,7 +217,7 @@ class LiveSession:
                 self.store.extend_flag(self._flag[1], now, self._flag[0].peak)
         self.store.add_point(
             self.session_id, now, self.engine.smoothed, CLASSES[int(proba.argmax())],
-            new_picture=self._is_new(obs.frame),
+            new_picture=self._is_new(obs.frame, tick),
         )
         if events:
             self.store_events(events)

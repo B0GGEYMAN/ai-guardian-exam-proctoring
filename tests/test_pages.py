@@ -21,19 +21,24 @@ vm.runInContext(`(async () => { ${process.argv[2]} })()`, page)
 """
 STUDENT = """
 const element = () => ({ addEventListener() {}, prepend() {} });
-const received = [];
+const received = [], made = {};
+const video = () => {
+  const track = { readyState: "live" };
+  return { ...element(), track, srcObject: { getVideoTracks: () => [track] } };
+};
+made.preview = video();
 const page = {
-  FormData, received, wait: (ms) => new Promise((done) => setTimeout(done, ms)),
-  online: true, hang: false,
+  FormData, clearInterval, received, video, wait: (ms) => new Promise((done) => setTimeout(done, ms)),
+  online: true, hang: false, refuse: 0,
   // Speeds the clock up.
   AbortSignal: { timeout: (ms) => { page.patience = ms; return AbortSignal.timeout(ms / 1000); } },
   window: element(),
-  document: { ...element(), getElementById: element, createElement: element },
+  document: { ...element(), getElementById: (id) => made[id] ??= element(), createElement: element },
   fetch: async (url, { body, signal }) => {
     received.push(JSON.parse(body.get("events")));
     if (page.hang) await new Promise((_, fail) => signal?.addEventListener("abort", fail));
     if (!page.online) throw new Error("network down");
-    return { ok: true, json: async () => ({}) };
+    return { ok: !page.refuse, status: page.refuse, json: async () => ({}) };
   },
 };
 """
@@ -74,10 +79,10 @@ def run_page(script: str, browser: str, steps: str):
     return json.loads(result.stdout)
 
 
-def run_student(steps: str) -> list[list[dict]]:
-    """Event batches that left the exam page while ``steps`` ran."""
+def run_student(steps: str, result: str = "received"):
+    """Run ``steps`` in a started session; by default return the event batches that left the page."""
     begin = 'session = { session_id: "s", token: "t" };'
-    return run_page("student.js", STUDENT, f"{begin} {steps}; return received;")
+    return run_page("student.js", STUDENT, f"{begin} {steps}; return {result};")
 
 
 def test_after_a_long_outage_the_server_knows_the_student_is_back():
@@ -86,10 +91,10 @@ def test_after_a_long_outage_the_server_knows_the_student_is_back():
         online = false;
         for (let i = 0; i < 20; i++) {
           for (const type of ["blur", "tab_hidden", "tab_visible", "focus"]) log(type);
-          await sendSample(null);
+          await sendSample();
         }
         online = true;
-        await sendSample(null);
+        await sendSample();
     """)
     assert len(batches[-1]) <= 50
     extractor = FeatureExtractor()
@@ -101,10 +106,10 @@ def test_an_event_keeps_its_number_when_it_is_sent_again():
     first, again = run_student("""
         log("paste");
         online = false;
-        await sendSample(null);
+        await sendSample();
         online = true;
         log("blur");
-        await sendSample(null);
+        await sendSample();
     """)
     assert first == [{"type": "paste", "number": 1}]
     assert again == [*first, {"type": "blur", "number": 2}]
@@ -113,20 +118,55 @@ def test_an_event_keeps_its_number_when_it_is_sent_again():
 def test_a_request_that_never_ends_does_not_stop_the_monitoring():
     batches = run_student("""
         hang = true;
-        const stuck = sendSample(null);
+        const stuck = sendSample();
         await Promise.race([stuck, wait(1000)]);
         hang = false;
-        await sendSample(null);
+        await sendSample();
     """)
     assert len(batches) == 2
 
 
 def test_a_slow_upload_is_finished_before_the_page_or_the_server_gives_up():
-    begin = 'session = { session_id: "s", token: "t" };'
-    seconds = run_page("student.js", STUDENT, f"{begin} await sendSample(null); return patience") / 1000
+    seconds = run_student("await sendSample()", "patience") / 1000
     sample = 2 * 48_000 * 2 + 35_000  # bytes: the page keeps up to 2 s of sound, plus an image
     assert seconds > sample * 8 / 95_000  # a line with 95 kbit/s
     assert seconds + 2 < MAX_GAP  # one lost request is not an outage
+
+
+def test_a_stopped_camera_ends_the_monitoring_and_tells_the_student():
+    """The page used to send the last picture for ever and say "Monitoring is on"."""
+    sent, message, checkin, exam = run_student("""
+        await sendSample();
+        $("preview").track.readyState = "ended";
+        await sendSample();
+        await sendSample();
+    """, '[received.length, $("message").textContent, $("checkin").hidden, $("exam").hidden]')
+    assert sent == 1
+    assert "camera has stopped" in message and "Start again" in message
+    assert (checkin, exam) == (False, True)
+
+
+def test_a_late_answer_for_the_old_session_does_not_end_the_new_one():
+    """After the camera came back, the old session is over and its last sample gets a 401."""
+    status = run_student("""
+        refuse = 401;
+        const old = sendSample();
+        session = { session_id: "new", token: "t" };
+        await old;
+    """, "session?.session_id ?? null")
+    assert status == "new"
+
+
+def test_the_student_is_told_when_the_screen_share_ends():
+    before, message, after = run_student("""
+        screenVideo = video();
+        await sendSample();
+        const before = screenVideo !== null;
+        screenVideo.track.readyState = "ended";
+        await sendSample();
+    """, '[before, $("message").textContent, screenVideo]')
+    assert before and after is None
+    assert "Screen sharing has stopped" in message
 
 
 def test_the_session_list_shows_the_time_not_seen():

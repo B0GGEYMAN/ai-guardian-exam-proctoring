@@ -1,6 +1,6 @@
 const $ = (id) => document.getElementById(id);
 const STEP_MS = 500, MAX_QUEUE = 50;
-let session = null, busy = false, timer = null, audioContext = null;
+let session = null, busy = false, timer = null, audioContext = null, screenVideo = null;
 let queue = [], eventNumber = 0, pcm = [], pcmLength = 0;
 const streams = [];
 
@@ -66,9 +66,23 @@ function jpeg(video, width) {
   return new Promise((done) => canvas.toBlob(done, "image/jpeg", 0.75));
 }
 
-async function sendSample(screenVideo) {
-  if (busy || !session) return;
+// A stopped camera leaves its last picture in the video element, so ask the camera itself.
+const hasEnded = (video) => video.srcObject.getVideoTracks()[0].readyState === "ended";
+
+async function sendSample() {
+  if (!session) return;
+  if (hasEnded($("preview"))) {
+    stop("Your camera has stopped, and so has the monitoring. Connect the camera and press Start again.");
+    $("checkin").hidden = false;
+    return;
+  }
+  if (screenVideo && hasEnded(screenVideo)) {
+    screenVideo = null;
+    say("Screen sharing has stopped. The rest of the monitoring goes on.");
+  }
+  if (busy) return;
   busy = true;
+  const current = session;
   const events = queue.splice(0);
   try {
     const form = new FormData();
@@ -85,7 +99,7 @@ async function sendSample(screenVideo) {
     await api("/sample", { method: "POST", body: form });
     $("status").textContent = "Monitoring is on";
   } catch (error) {
-    if (error.status === 401) return stop("This session has ended.");
+    if (error.status === 401 && session === current) return stop("This session has ended.");
     queue = [...events, ...queue].slice(-MAX_QUEUE); // keep events for the next try
     if (error.status !== 429) $("status").textContent = `Connection problem, retrying (${error.message})`;
   } finally {
@@ -113,7 +127,7 @@ $("studentForm").addEventListener("submit", async (event) => {
       video: { width: 640, height: 480 }, audio: true,
     });
     streams.push(camera);
-    let screenVideo = null;
+    screenVideo = null;
     if (shareScreen) {
       const screen = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 5 } });
       streams.push(screen);
@@ -131,7 +145,7 @@ $("studentForm").addEventListener("submit", async (event) => {
     $("checkin").hidden = true;
     $("exam").hidden = false;
     await startAudio(camera);
-    timer = setInterval(() => sendSample(screenVideo), STEP_MS);
+    timer = setInterval(sendSample, STEP_MS);
   } catch (error) {
     if (session) await api("/end", { method: "POST" }).catch(() => {});
     streams.splice(0).forEach((s) => s.getTracks().forEach((t) => t.stop()));

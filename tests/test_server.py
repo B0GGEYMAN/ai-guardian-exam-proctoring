@@ -364,6 +364,38 @@ def test_time_without_a_new_picture_is_time_not_seen(client, session, clock, pic
     assert not_seen(client, session[0]) == (1, pytest.approx(120, abs=1))
 
 
+def test_a_stopped_camera_is_reported_once_and_never_scored(client, session, detector, clock):
+    picture = jpeg()
+
+    def samples(count, frame):
+        for _ in range(count):
+            clock.advance(0.5)
+            assert send(client, session, frame=frame).status_code == 200
+
+    def reported():
+        path = f"/api/proctor/sessions/{session[0]}"
+        return [e["type"] for e in client.get(path, headers=PROCTOR).json["events"]]
+
+    samples(60, picture)  # 29.5 s after the first one
+    assert reported() == []
+    samples(200, picture)
+    assert reported() == ["camera_still"]
+    samples(1, None)  # a live picture
+    samples(100, picture)
+    assert reported() == ["camera_still"] * 2
+    detail = client.get(f"/api/proctor/sessions/{session[0]}", headers=PROCTOR).json
+    assert detail["flags"] == [] and {p["risk"] for p in detail["timeline"]} == {0}
+
+
+def test_samples_without_any_picture_are_reported(client, session, clock):
+    path = f"/api/sessions/{session[0]}/sample"
+    for _ in range(100):
+        clock.advance(0.5)
+        client.post(path, data={"events": "[]"}, headers=session[1])
+    events = client.get(f"/api/proctor/sessions/{session[0]}", headers=PROCTOR).json["events"]
+    assert [e["type"] for e in events] == ["camera_still"]
+
+
 def test_a_stopped_camera_cannot_push_a_session_off_the_dashboard(client, session, app, clock):
     """Only 200 sessions are listed, and the ones that are running come first."""
     for _ in range(130):

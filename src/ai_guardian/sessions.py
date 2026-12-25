@@ -29,7 +29,8 @@ from .audio.features import SAMPLE_RATE
 from .pipeline import EVENT_TYPES, FEATURES, THUMBNAIL, FeatureExtractor, Observation, thumbnail
 from .vision import Detection, FaceState
 
-_MISTAKES = (ValueError, KeyError, TypeError)  # what a wrong line in a hand-made file raises
+# What a wrong line in a hand-made file raises.
+_MISTAKES = (ValueError, KeyError, TypeError, OverflowError)
 
 
 @dataclass

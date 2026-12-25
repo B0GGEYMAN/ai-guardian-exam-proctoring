@@ -82,6 +82,7 @@ def test_loader_rejects_bad_labels_and_events(tmp_path):
     [
         ("events.jsonl", '{"type": "paste"}\n'),
         ("events.jsonl", '[1]\n'),
+        ("events.jsonl", '{"t": 1e999, "type": "paste"}\n'),
         ("labels.csv", "start,end,label\n0,1,phone\n"),
         ("labels.csv", "start_s,end_s,label\n0\n"),
         ("detections.jsonl", '{"objects": []}\n'),

@@ -11,9 +11,8 @@ Environment: Python 3.13.18, NumPy 2.5.3, scikit-learn 1.9.1, OpenCV 5.0.0, 2 CP
 cores, no GPU. Run on 25 December 2026. Other library versions may shift the
 random forest results slightly.
 
-**CNN-LSTM: not reported here.** TensorFlow was not available on the machine that
-produced this page. The CI workflow trains and evaluates it on the same synthetic
-split and prints the tables in the job summary.
+The CNN-LSTM row further down comes from the GitHub Actions job `cnn-lstm` instead (Python
+3.12, `tensorflow-cpu`), because TensorFlow was not available on that machine.
 
 ## Commands
 
@@ -28,6 +27,25 @@ ai-guardian benchmark --seed 0
 ```
 
 Each session has 120 steps of 0.5 s, so the test set is 30 minutes in total.
+
+## CNN-LSTM, one run
+
+Same synthetic split as repeat 0 (60 training sessions from seed 0, 30 test sessions from
+seed 1000). Training stopped early after 8 epochs, about 60 s.
+
+```bash
+ai-guardian train --model cnn_lstm --sessions 60 --seed 0 --epochs 15
+ai-guardian evaluate models/cnn_lstm.keras --sessions 30 --seed 1000
+```
+
+| scorer | step accuracy | macro F1 | false flags, ungated / full gate | incidents found, ungated / full gate |
+|---|---|---|---|---|
+| random forest baseline | 0.868 | 0.780 | 34 / 2 | 0.901 / 0.775 |
+| CNN-LSTM | 0.893 | 0.830 | 64 / 10 | 1.000 / 0.986 |
+
+Threshold 0.60. The CNN-LSTM misses far fewer incidents but raises more false flags. Its weakest
+class is also `looking_away` (F1 0.678). This is a single run, so small differences are not
+meaningful, and the frames are cartoon scenes, which are much easier than real video.
 
 ## Three repeats, threshold 0.60
 

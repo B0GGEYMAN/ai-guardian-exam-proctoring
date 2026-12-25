@@ -101,6 +101,7 @@ Synthetic test sessions, three repeats, threshold 0.60:
 | always "normal" | 0.68 to 0.72 | |
 | rules | 0.81 to 0.82 | 0.68 to 0.73 |
 | random forest baseline | 0.87 to 0.89 | 0.78 to 0.83 |
+| CNN-LSTM (one run, in CI) | 0.89 | 0.83 |
 
 For the baseline, gating cut false flags from 34, 27 and 42 to 2, 0 and 1 per 30
 minutes of footage, but found 8 to 13 percentage points fewer incidents.

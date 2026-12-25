@@ -82,6 +82,8 @@ per process, so run **one** process with several threads, for example
 `waitress-serve --inbuf-overflow=2097152 --call ai_guardian.server:create_app`. The first
 option keeps uploads in memory; Waitress otherwise buffers bodies over 512 KB in a
 temporary file. A session has at most one sample in analysis; a second one gets a 429.
+All events are scored, but at most 300 a minute are stored per session; the proctor sees an
+"event flood" entry when some were left out.
 
 | Route | Who | Purpose |
 |---|---|---|

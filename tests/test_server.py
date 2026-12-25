@@ -188,6 +188,33 @@ def test_repeated_check_ins_cannot_push_others_off_the_dashboard(client, session
     assert session[0] in [s["id"] for s in shown]
 
 
+def test_closed_tabs_cannot_push_a_flag_off_the_dashboard(client, session, app, detector):
+    """Closing the tab never ends a session, so such sessions look as if they still ran."""
+    store = app.extensions["guardian"]["store"]
+    detector.found = [Detection("person", 0.9), Detection("phone", 0.9)]
+    for _ in range(12):
+        send(client, session)
+    client.post(f"/api/sessions/{session[0]}/end", headers=session[1])
+    for i in range(205):
+        store.add_student(f"T-{i}", "Other", "o@example.edu")
+        store.open_session(f"T-{i}")
+    with store._db() as db:
+        db.execute("UPDATE sessions SET last_seen=last_seen-300 WHERE ended_at IS NULL")
+    store.add_student("S-2", "Late", "l@example.edu")
+    running = store.open_session("S-2")[0]
+    shown = [s["id"] for s in store.sessions()]
+    assert shown[:2] == [running, session[0]]
+
+
+def test_every_session_with_an_open_flag_is_listed(app):
+    store = app.extensions["guardian"]["store"]
+    store.add_student("S-1", "Test", "t@example.edu")
+    flagged = [store.open_session("S-1")[0] for _ in range(230)]
+    for session_id in flagged:
+        store.add_flag(session_id, 0, 1, "phone", 0.9, [])
+    assert set(flagged) <= {s["id"] for s in store.sessions()}
+
+
 def test_new_check_in_ends_the_old_session(client, session):
     code = client.post("/api/proctor/students", json=STUDENT, headers=PROCTOR).json["access_code"]
     client.post("/verify_student", json={**STUDENT, "access_code": code, "consent": True})

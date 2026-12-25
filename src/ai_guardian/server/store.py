@@ -128,7 +128,10 @@ class Store:
             db.execute("UPDATE sessions SET ended_at=? WHERE id=?", (time.time(), session_id))
 
     def sessions(self) -> list[dict]:
-        """Newest 200, running ones first so that old check-ins cannot crowd them out."""
+        """Sessions seen in the last minute, then all with a flag to review, then the newest.
+
+        Closing the tab does not end a session, so "not ended" does not mean "running".
+        """
         return self._rows(
             "SELECT s.id, s.student_id, t.name, s.started_at, s.last_seen, s.ended_at, "
             "(SELECT COUNT(*) FROM flags f WHERE f.session_id=s.id) AS flags, "
@@ -138,7 +141,10 @@ class Store:
             "AS gaps, "
             "(SELECT risk FROM timeline r WHERE r.session_id=s.id ORDER BY ts DESC LIMIT 1) AS risk "
             "FROM sessions s JOIN students t ON t.id=s.student_id "
-            "ORDER BY s.ended_at IS NULL DESC, s.started_at DESC LIMIT 200"
+            "ORDER BY s.ended_at IS NULL AND s.last_seen > ? DESC, pending > 0 DESC, "
+            "s.started_at DESC LIMIT 200 + "
+            "(SELECT COUNT(DISTINCT session_id) FROM flags WHERE review='pending')",
+            time.time() - 60,
         )
 
     def session_detail(self, session_id: str, points: int = 600) -> dict | None:

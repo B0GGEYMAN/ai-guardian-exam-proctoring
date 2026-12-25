@@ -19,6 +19,7 @@ FRAME = 400  # 25 ms
 HOP = 160  # 10 ms
 N_FFT = 512
 EPS = 1e-10
+NO_SIGNAL_DB = -90.0  # below one step of 16-bit sound: a muted or missing microphone
 
 
 def to_mono_16k(samples: np.ndarray, rate: int) -> np.ndarray:
@@ -92,7 +93,12 @@ class VoiceActivityDetector:
         self.floor_db: float | None = None
 
     def voiced(self, rms_db: np.ndarray, flatness: np.ndarray, band: np.ndarray) -> np.ndarray:
-        quiet = float(np.percentile(rms_db, 10))
+        # A muted microphone is not a quiet room. Learning from it would sink the floor
+        # and turn ordinary hum into "speech" for a minute after the sound returns.
+        heard = rms_db[rms_db > NO_SIGNAL_DB]
+        if len(heard) == 0:
+            return np.zeros(len(rms_db), bool)
+        quiet = float(np.percentile(heard, 10))
         if self.floor_db is None:
             # Cap the first estimate so that starting mid-speech is not "silence".
             self.floor_db = min(quiet, -40.0)

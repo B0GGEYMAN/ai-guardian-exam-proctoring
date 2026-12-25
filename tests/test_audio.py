@@ -48,6 +48,18 @@ def test_vad_hears_speech_but_not_silence_noise_or_clicks(rng):
     assert np.mean([voiced(0.08 * _speech(N, 130, i * N, rng)) for i in range(8)]) > 0.25
 
 
+def test_muted_microphone_does_not_turn_room_hum_into_speech(rng):
+    vad = VoiceActivityDetector()
+    hum = 0.004 * (tone(100, 1) + tone(200, 0.7) + tone(300, 0.5))
+
+    def voiced(signal):
+        return audio_features(signal, vad)["audio_voiced"]
+
+    assert max(voiced(hum + rng.normal(0, 0.0003, N)) for _ in range(6)) == 0
+    assert max(voiced(np.zeros(N)) for _ in range(6)) == 0
+    assert max(voiced(hum + rng.normal(0, 0.0003, N)) for _ in range(6)) == 0
+
+
 def test_wav_is_resampled_and_mixed_down(tmp_path):
     t = np.arange(48000) / 48000
     left = (0.5 * np.sin(2 * np.pi * 440 * t) * 32767).astype(np.int16)

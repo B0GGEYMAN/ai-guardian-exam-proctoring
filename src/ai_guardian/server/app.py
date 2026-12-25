@@ -302,13 +302,9 @@ def create_app(settings: Settings | None = None, detector=None, faces=None) -> F
     def add_events(session_id):
         events = _parse_events(_json_body().get("events"))
         session = live.get(session_id, threshold())
-        try:
-            session.count_events(len(events))
-        except TooFast:
-            abort(429, "events are arriving too fast")
-        store.add_events(session_id, [(e.type, e.detail) for e in events])
+        stored = session.store_events(events)
         session.pending.extend(e.type for e in events)
-        return jsonify(status="ok", stored=len(events))
+        return jsonify(status="ok", stored=stored)
 
     @app.get("/api/sessions/<session_id>/events")
     @student_session

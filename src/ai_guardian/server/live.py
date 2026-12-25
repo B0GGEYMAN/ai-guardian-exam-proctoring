@@ -23,11 +23,11 @@ MAX_PIXELS = 1920 * 1200
 MAX_SCANS = 32  # progressive files have about 10; each scan costs a pass over the image
 MIN_INTERVAL = 0.2  # seconds between samples of one session
 MAX_GAP = 10.0  # seconds without a sample after which earlier evidence no longer counts
-MAX_EVENTS = 300  # per session and minute
+MAX_EVENTS = 300  # stored per session and minute
 
 
 class TooFast(Exception):
-    """The client sent samples or events faster than an honest page would."""
+    """The client sent samples faster than an honest page would."""
 
 
 class Event(NamedTuple):
@@ -102,7 +102,9 @@ class LiveSession:
         self.lock = threading.Lock()
         self._last = -MIN_INTERVAL
         self._last_event = 0  # highest event number stored
-        self._event_times: deque[float] = deque(maxlen=MAX_EVENTS)
+        self._events_lock = threading.Lock()
+        self._event_times: deque[float] = deque()  # of the events stored in the last minute
+        self._flooded = float("-inf")  # when an event was last left out
         # When each recent step came in, on a clock that nobody can set back.
         self._steps: deque[float] = deque(maxlen=self.engine.config.span)
         self._flag: tuple[Flag, int] | None = None  # (engine flag, database row)
@@ -136,18 +138,30 @@ class LiveSession:
         finally:
             self.lock.release()
 
-    def count_events(self, count: int) -> None:
-        """Refuse a flood that would fill the disk and bury what the proctor should see."""
-        now, times = time.monotonic(), self._event_times
-        if count and len(times) == times.maxlen and now - times[0] < 60:
-            raise TooFast
-        times.extend([now] * count)
+    def store_events(self, events: Sequence[Event]) -> int:
+        """List events for the proctor and return how many were stored.
+
+        A held paste key sends hundreds of them. The caller scores them all, but the
+        ones over the limit are not stored: they would fill the disk and bury the rest.
+        """
+        now, times, notice = time.monotonic(), self._event_times, []
+        with self._events_lock:  # the desktop agent reports while a sample is analysed
+            while times and now - times[0] >= 60:
+                times.popleft()
+            kept = [(e.type, e.detail) for e in events[: MAX_EVENTS - len(times)]]
+            times.extend([now] * len(kept))
+            if len(kept) < len(events):
+                if now - self._flooded >= 60:  # say it once per flood
+                    notice = [("event_flood", f"over {MAX_EVENTS} a minute, the rest is not listed")]
+                self._flooded = now
+        if kept or notice:
+            self.store.add_events(self.session_id, kept + notice)
+        return len(kept)
 
     def process(self, obs: Observation, events: Sequence[Event] = ()) -> None:
         """Analyse one step, then store its events, score and flag changes (inside ``turn``)."""
         # The page sends events again when a reply is lost; they must not count twice.
         events = [e for e in events if e.number is None or e.number > self._last_event]
-        self.count_events(len(events))
         obs.events += [e.type for e in events]
         now, tick = time.time(), time.monotonic()
         if self._steps and tick - self._steps[-1] > MAX_GAP:
@@ -179,7 +193,7 @@ class LiveSession:
             self.session_id, now, self.engine.smoothed, CLASSES[int(proba.argmax())]
         )
         if events:
-            self.store.add_events(self.session_id, [(e.type, e.detail) for e in events])
+            self.store_events(events)
             self._last_event = max(self._last_event, *(e.number or 0 for e in events))
 
 

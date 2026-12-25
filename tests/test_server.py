@@ -279,14 +279,43 @@ def test_events_sent_again_after_a_lost_reply_count_once(client, session):
     assert [e["type"] for e in client.get(path, headers=session[1]).json] == ["blur", "paste"]
 
 
-def test_event_flood_is_refused(client, session, app):
+def phone_flags(client):
+    return [f for f in client.get("/detections", headers=PROCTOR).json if f["label"] == "phone"]
+
+
+def test_a_held_paste_key_does_not_switch_the_monitoring_off(client, session, detector, app):
+    """The page sends a refused sample's events again, so one refusal would never end."""
+    for _ in range(8):
+        assert send(client, session, events=["paste"] * 50).status_code == 200
+    detector.found = [Detection("person", 0.9), Detection("phone", 0.9)]
+    for _ in range(12):
+        assert send(client, session, events=["paste"] * 50).status_code == 200
+    assert phone_flags(client)
+    stored = [e["type"] for e in app.extensions["guardian"]["store"].events(session[0], limit=5000)]
+    assert stored.count("paste") == 300 and stored.count("event_flood") == 1
+
+
+def test_an_event_flood_cannot_hide_a_blocked_app(client, session, app):
     path = f"/api/sessions/{session[0]}/events"
     body = {"events": [{"type": "focus", "detail": "x" * 80}] * 50}
-    codes = [client.post(path, json=body, headers=session[1]).status_code for _ in range(20)]
-    assert codes[0] == 200 and codes[-1] == 429
-    assert send(client, session, events=["focus"]).status_code == 429
-    assert send(client, session).status_code == 200  # monitoring itself goes on
-    assert len(app.extensions["guardian"]["store"].events(session[0], limit=5000)) <= 300
+    for _ in range(20):
+        assert client.post(path, json=body, headers=session[1]).status_code == 200
+    report = {"events": [{"type": "blocked_app", "detail": "anydesk"}]}
+    assert client.post(path, json=report, headers=session[1]).json["stored"] == 0
+    for _ in range(10):
+        send(client, session)
+    assert client.get("/detections", headers=PROCTOR).json[0]["label"] == "app_switch"
+    assert len(app.extensions["guardian"]["store"].events(session[0], limit=5000)) == 301
+
+
+def test_a_flood_is_reported_once_however_long_it_lasts(client, session, app, clock):
+    for flood in (1, 2):
+        for _ in range(40):  # ten a second for over three minutes
+            clock.advance(5)
+            assert send(client, session, events=["paste"] * 50).status_code == 200
+        stored = app.extensions["guardian"]["store"].events(session[0], limit=5000)
+        assert [e["type"] for e in stored].count("event_flood") == flood
+        clock.advance(120)
 
 
 def test_bad_samples_are_rejected(client, session):

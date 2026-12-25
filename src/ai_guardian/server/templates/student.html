@@ -18,12 +18,15 @@
       <li><b>Camera and microphone:</b> a small image and half a second of sound are sent twice a second,
         analysed in memory and discarded. They are not saved. Without a microphone you can still take
         part; the proctor sees that there is no sound.</li>
-      <li><b>This page:</b> leaving the tab, pasting and leaving full screen are logged.</li>
+      <li><b>This page:</b> leaving the tab, pasting and leaving full screen are logged. You see these
+        events here during the exam.</li>
       <li><b>Screen (optional):</b> only if you share it below; analysed the same way, not saved.</li>
       <li><b>Desktop agent (optional):</b> a separate program that runs only if you start it. It reports
         the name of an app on the exam's blocklist when it is open, that no such app is open any more, and
         that you changed windows. It never sends window titles or the names of other programs.</li>
-      <li><b>Saved for {{ '%g' % retention_days }} days:</b> your name, ID, email, a risk score, and flags with reasons.</li>
+      <li><b>Saved for {{ '%g' % retention_days }} days:</b> your name, ID, email, the events, a
+        risk score, flags with reasons, and how long the camera sent no new picture. Only the proctor sees
+        the score, the flags and this time; you can ask to see them.</li>
       <li><b>Decisions:</b> software makes mistakes. A flag only asks a person to take a look; it never
         changes your result by itself. Ask your exam office about accommodations before you start.</li>
     </ul>

@@ -83,9 +83,12 @@ ai-guardian evaluate models/cnn_lstm.keras
 | Variable | Default | Meaning |
 |---|---|---|
 | `AI_GUARDIAN_YOLO` | off | YOLO weights, e.g. `yolov8n.pt` |
-| `AI_GUARDIAN_MODEL` | rules | `.joblib` or `.keras` file (load only files you trust) |
+| `AI_GUARDIAN_MODEL` | rules | `.joblib` or `.keras` file; load only models you trained yourself |
 | `AI_GUARDIAN_RETENTION_DAYS` | 30 | older records are deleted while the server is in use |
 | `AI_GUARDIAN_DB` | `instance/guardian.db` | SQLite file |
+
+A model file can run any program when it is loaded, so never use one from somebody else. The
+same goes for YOLO weights (`.pt`): take them only from Ultralytics or from your own training.
 
 A model trained on synthetic data is not fit for real sessions; keep the default rules
 until you have trained on suitable recordings.
@@ -142,19 +145,27 @@ More detail: [architecture](docs/architecture.md), [data format](docs/data_forma
 - The voice detector hears speech-like sound, not who speaks. A television can trigger it.
 - The browser cannot see other devices or programs, and a determined user can bypass
   client-side checks.
+- **Forged video cannot be detected.** A virtual camera can play a recording of a calm
+  student. The server notices only a picture that is missing or never changes.
 - Verification uses roster details and an access code, not face recognition.
 - For anything beyond your own machine, use HTTPS (browsers require it for the camera)
   and a production WSGI server; see the [architecture notes](docs/architecture.md#server).
 
 ## Privacy and fair use
 
-- Monitoring starts only after consent, and students see the events logged about them.
+- Monitoring starts only after consent. During the exam, students see the browser events
+  that the page logs. They do **not** see their risk score, their flags, how long they were
+  not seen, or what the desktop agent reports. Only the proctor sees those, so tell students
+  about them and show them on request.
 - Images and sound are analysed in memory and never written to disk by the server.
-- Stored: roster details, scores, events and flags. They are deleted after the retention
+- Stored: roster details, scores, events, flags and the times without a new picture. They are deleted after the retention
   period, and a proctor can delete a session at any time.
 - A flag is a request for human review, never an automatic penalty. Give students a way
   to respond, and offer an alternative to those who cannot or will not be monitored.
 - Check the law and your institution's rules before use.
+
+How to report a security problem, and what the server cannot protect against:
+[SECURITY.md](SECURITY.md).
 
 ## Citation
 

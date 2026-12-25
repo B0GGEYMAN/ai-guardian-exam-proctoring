@@ -21,5 +21,10 @@ models/
 *.task
 *.mp4
 *.avi
+*.mkv
+*.jpg
+*.jpeg
+*.png
+*.webp
 *.wav
 .env

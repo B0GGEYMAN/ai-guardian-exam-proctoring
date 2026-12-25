@@ -9,6 +9,7 @@ const say = (text) => { $("message").textContent = text; };
 async function api(path, options = {}) {
   const response = await fetch(`/api/sessions/${session.session_id}${path}`, {
     ...options, headers: { Authorization: `Bearer ${session.token}`, ...options.headers },
+    signal: AbortSignal.timeout(15000), // a dead connection must not block the next sample
   });
   if (!response.ok) {
     const error = new Error((await response.json().catch(() => ({}))).message || response.statusText);

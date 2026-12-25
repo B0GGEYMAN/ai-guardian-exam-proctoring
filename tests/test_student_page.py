@@ -16,11 +16,14 @@ const fs = require("fs"), vm = require("vm");
 const element = () => ({ addEventListener() {}, prepend() {} });
 const received = [];
 const page = {
-  FormData, received, online: true,
+  FormData, received, wait: (ms) => new Promise((done) => setTimeout(done, ms)),
+  online: true, hang: false,
+  AbortSignal: { timeout: (ms) => AbortSignal.timeout(ms / 1000) }, // speeds the clock up
   window: element(),
   document: { ...element(), getElementById: element, createElement: element },
-  fetch: async (url, { body }) => {
+  fetch: async (url, { body, signal }) => {
     received.push(JSON.parse(body.get("events")));
+    if (page.hang) await new Promise((_, fail) => signal?.addEventListener("abort", fail));
     if (!page.online) throw new Error("network down");
     return { ok: true, json: async () => ({}) };
   },
@@ -71,3 +74,14 @@ def test_an_event_keeps_its_number_when_it_is_sent_again():
     """)
     assert first == [{"type": "paste", "number": 1}]
     assert again == [*first, {"type": "blur", "number": 2}]
+
+
+def test_a_request_that_never_ends_does_not_stop_the_monitoring():
+    batches = run_page("""
+        hang = true;
+        const stuck = sendSample(null);
+        await Promise.race([stuck, wait(1000)]);
+        hang = false;
+        await sendSample(null);
+    """)
+    assert len(batches) == 2

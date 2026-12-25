@@ -57,6 +57,8 @@ class Store:
     def __init__(self, path: str | Path):
         self.path = str(path)
         Path(path).parent.mkdir(parents=True, exist_ok=True)
+        # Create it readable by the owner only; SQLite gives its side files the same mode.
+        Path(path).touch(mode=0o600)
         with self._db() as db:
             db.execute("PRAGMA journal_mode = WAL")
             db.executescript(SCHEMA)

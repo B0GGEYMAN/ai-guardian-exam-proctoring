@@ -1,6 +1,7 @@
 import io
 import json
 import logging
+import os
 import sqlite3
 import struct
 import tempfile
@@ -403,6 +404,14 @@ def test_end_delete_and_retention(client, session, app):
     db.close()
     path = f"/api/proctor/sessions/{session[0]}"
     assert client.delete(path, headers=PROCTOR).status_code == 404
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_other_users_of_the_machine_cannot_read_the_database(app, session):
+    path = app.extensions["guardian"]["store"].path
+    for name in (path, path + "-wal"):
+        if os.path.exists(name):
+            assert os.stat(name).st_mode & 0o077 == 0
 
 
 def test_secrets_are_not_stored_in_clear(session, app):

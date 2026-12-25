@@ -246,6 +246,35 @@ def test_evidence_does_not_add_up_across_an_outage(client, session, detector, cl
     assert client.get("/detections", headers=PROCTOR).json == []
 
 
+def watch_phone(client, session, detector, clock, bursts):
+    """Send (samples, seconds of silence before each of them) with a phone in view."""
+    detector.found = [Detection("person", 0.9), Detection("phone", 0.9)]
+    for count, silence in bursts:
+        send_steps(client, session, clock, count, spacing=silence)
+
+
+@pytest.mark.parametrize(
+    "bursts",
+    [
+        [(60, 10.5)],  # an honest slow uplink looks the same
+        [(6, 0.5), (1, 10.5)] * 5,
+    ],
+)
+def test_pauses_of_a_slow_line_do_not_prevent_a_flag(client, session, detector, clock, bursts):
+    watch_phone(client, session, detector, clock, bursts)
+    assert len(phone_flags(client)) == 1
+
+
+def test_the_proctor_sees_a_pattern_of_long_pauses(client, session, detector, clock):
+    """Pauses just over the limit keep evidence from adding up, so they must stand out."""
+    watch_phone(client, session, detector, clock, [(6, 0.5), (1, 31.0)] * 5)
+    assert phone_flags(client) == []
+    (shown,) = client.get("/api/proctor/overview", headers=PROCTOR).json["sessions"]
+    assert shown["gaps"] == 5
+    events = client.get(f"/api/proctor/sessions/{session[0]}", headers=PROCTOR).json["events"]
+    assert [(e["type"], e["detail"]) for e in events] == [("no_samples", "for 31 s")] * 5
+
+
 def test_flag_start_is_the_time_of_its_first_step(client, session, detector, clock):
     """Browsers slow a hidden page down to one sample per second."""
     send_steps(client, session, clock, 8, spacing=1.0)

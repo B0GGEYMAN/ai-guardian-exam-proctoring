@@ -46,9 +46,10 @@ async function attempt(action) {
 }
 
 function status(session, now) {
-  if (session.ended_at) return "ended";
-  const silent = now - session.last_seen;
-  return silent > 5 ? `no signal for ${Math.round(silent)} s` : "live";
+  const silent = Math.round((session.ended_at ?? now) - session.last_seen);
+  let text = silent > 5 ? `no signal for ${silent} s` : "live";
+  if (session.ended_at) text = silent > 30 ? `ended ${silent} s after the last sample` : "ended";
+  return session.gaps ? `${text}, ${session.gaps} long pause${session.gaps > 1 ? "s" : ""}` : text;
 }
 
 function drawSessions(sessions, now) {

@@ -22,7 +22,9 @@ from .store import Store
 MAX_PIXELS = 1920 * 1200
 MAX_SCANS = 32  # progressive files have about 10; each scan costs a pass over the image
 MIN_INTERVAL = 0.2  # seconds between samples of one session
-MAX_GAP = 10.0  # seconds without a sample after which earlier evidence no longer counts
+# Seconds without a sample after which earlier evidence no longer counts. Longer than the
+# page's request timeout, so that a slow line does not look like an outage.
+MAX_GAP = 30.0
 MAX_EVENTS = 300  # stored per session and minute
 
 
@@ -165,8 +167,11 @@ class LiveSession:
         events = [e for e in events if e.number is None or e.number not in self._seen]
         obs.events += [e.type for e in events]
         now, tick = time.time(), time.monotonic()
-        if self._steps and tick - self._steps[-1] > MAX_GAP:
+        silence = tick - self._steps[-1] if self._steps else 0.0
+        if silence > MAX_GAP:
             self._start_over()
+            # Pauses are no evidence, but whoever makes them on purpose must not go unseen.
+            self.store.add_events(self.session_id, [("no_samples", f"for {silence:.0f} s")])
         self._steps.append(tick)
         while self.pending:
             obs.events.append(self.pending.popleft())

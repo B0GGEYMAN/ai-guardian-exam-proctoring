@@ -134,6 +134,8 @@ class Store:
             "(SELECT COUNT(*) FROM flags f WHERE f.session_id=s.id) AS flags, "
             "(SELECT COUNT(*) FROM flags f WHERE f.session_id=s.id AND f.review='pending') "
             "AS pending, "
+            "(SELECT COUNT(*) FROM events e WHERE e.session_id=s.id AND e.type='no_samples') "
+            "AS gaps, "
             "(SELECT risk FROM timeline r WHERE r.session_id=s.id ORDER BY ts DESC LIMIT 1) AS risk "
             "FROM sessions s JOIN students t ON t.id=s.student_id "
             "ORDER BY s.ended_at IS NULL DESC, s.started_at DESC LIMIT 200"

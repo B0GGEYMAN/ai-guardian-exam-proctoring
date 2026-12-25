@@ -64,8 +64,10 @@ window, which is still padded with copies of step one. `fusion/risk.py` then app
 3. **Hysteresis:** an open flag closes only 0.2 below the threshold (or at half of it,
    if that is higher).
 
-The live server starts this evidence afresh after 10 s without a sample, so that a flag
-never spans a network outage.
+The live server starts this evidence afresh after 30 s without a sample, so that a flag
+never spans a network outage. Such a pause is no evidence of cheating, but somebody could
+make pauses on purpose to keep evidence from adding up. Each one is therefore listed among
+the session's events ("no samples for 45 s") and counted in the proctor's session list.
 
 Each flag carries reasons built from the raw features, such as "phone-like object in
 5 of 6 steps (best confidence 0.81)", so that a proctor can check the claim.

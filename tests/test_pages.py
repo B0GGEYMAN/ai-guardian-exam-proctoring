@@ -119,6 +119,16 @@ def test_a_request_that_never_ends_does_not_stop_the_monitoring():
     assert len(batches) == 2
 
 
+def test_the_session_list_shows_silence_and_pauses():
+    texts = run_page("proctor.js", PROCTOR, """
+        const at = (values) => status({ last_seen: 100, ended_at: null, gaps: 0, ...values }, 102);
+        return [at({}), at({ gaps: 2 }), at({ last_seen: 60 }), at({ ended_at: 101 }), at({ ended_at: 700 })];
+    """)
+    assert texts == [
+        "live", "live, 2 long pauses", "no signal for 42 s", "ended", "ended 600 s after the last sample",
+    ]
+
+
 def test_a_late_answer_does_not_show_another_student_than_the_selected_one():
     """The delete button acts on the selected session, so the page must show that one."""
     title = run_page("proctor.js", PROCTOR, """

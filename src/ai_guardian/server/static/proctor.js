@@ -1,6 +1,6 @@
 const $ = (id) => document.getElementById(id);
 let token = sessionStorage.getItem("proctorToken") || "";
-let selected = null, threshold = 0.6, timer = null, clockOffset = 0;
+let selected = null, shown = null, threshold = 0.6, timer = null, clockOffset = 0;
 
 const say = (text) => { $("message").textContent = text; };
 const clock = (ts) => new Date(ts * 1000).toLocaleTimeString();
@@ -149,6 +149,8 @@ async function refresh() {
   $("detail").hidden = !selected;
   if (!selected) return;
   const detail = await api(`/api/proctor/sessions/${selected}`);
+  if (detail.id !== selected) return; // a late answer; another session was opened meanwhile
+  shown = detail;
   $("detailTitle").textContent = `${detail.name} (${detail.student_id})`;
   drawChart(detail);
   if (!$("flags").contains(document.activeElement)) drawFlags(detail.flags);
@@ -188,9 +190,9 @@ $("addStudent").addEventListener("submit", (event) => {
   });
 });
 $("delete").addEventListener("click", () => {
-  if (!confirm("Delete this session's scores, events and flags for good?")) return;
+  if (!confirm(`Delete the scores, events and flags of ${shown.name} for good?`)) return;
   attempt(async () => {
-    await api(`/api/proctor/sessions/${selected}`, "DELETE");
+    await api(`/api/proctor/sessions/${shown.id}`, "DELETE");
     selected = null;
     await refresh();
   });

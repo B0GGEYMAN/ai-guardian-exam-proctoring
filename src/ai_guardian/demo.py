@@ -45,6 +45,17 @@ def read_source(source: str | None, audio: str | None = None, seed: int = 0):
     return path.name, Replay(steps)
 
 
+def refuse_input_as_output(annotated: str | None, source: str | None, audio: str | None) -> None:
+    """Writing the annotated video over a recording would destroy the recording."""
+    if not annotated or not Path(annotated).exists():
+        return
+    inputs = [Path(p) for p in (source, audio) if p]
+    if source and Path(source).is_dir():
+        inputs += [p for stem in ("video", "screen", "audio") for p in Path(source).glob(f"{stem}.*")]
+    if any(p.exists() and p.samefile(annotated) for p in inputs):
+        raise ValueError(f"--annotated must not be one of the inputs: {annotated}")
+
+
 def run_demo(name, observations, scorer, config=RiskConfig(), detector=None, faces=None,
              annotated: str | None = None) -> dict:
     """Score every step, gate the risk and optionally write an annotated video."""

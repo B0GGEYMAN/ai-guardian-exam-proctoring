@@ -58,6 +58,19 @@ def test_a_long_video_does_not_have_to_fit_in_memory(tmp_path, folder):
     assert cv2.VideoCapture(str(tmp_path / "o.mp4")).get(cv2.CAP_PROP_FRAME_COUNT) == frames
 
 
+def test_the_annotated_video_never_replaces_an_input(tmp_path, capsys):
+    assert main(["synth", "--out", str(tmp_path), "--sessions", "1", "--steps", "20"]) == 0
+    folder = next(tmp_path.iterdir())
+    video, sound = folder / "video.avi", folder / "audio.wav"
+    before = video.read_bytes(), sound.read_bytes()
+    detour = folder / ".." / folder.name / "video.avi"
+    for source, target in ((video, video), (video, detour), (video, sound), (folder, video)):
+        command = ["demo", str(source), "--audio", str(sound), "--annotated", str(target)]
+        assert main(command) == 2
+        assert "--annotated" in capsys.readouterr().err
+        assert (video.read_bytes(), sound.read_bytes()) == before
+
+
 def test_demo_flags_something_in_synthetic_data(capsys):
     assert main(["demo", "--seed", "3"]) == 0
     flags = json.loads(capsys.readouterr().out)["flags"]

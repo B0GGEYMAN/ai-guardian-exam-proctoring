@@ -84,11 +84,11 @@ def _read_events(path: Path, step_seconds: float) -> dict[int, list[str]]:
     return events
 
 
-def _read_labels(path: Path, steps: int, step_seconds: float) -> np.ndarray:
-    labels = np.zeros(steps, np.int64)
+def _read_labels(path: Path) -> list[tuple[float, float, int]]:
+    """(start, end, class) in seconds for every row."""
+    incidents = []
     if not path.exists():
-        return labels
-    centres = (np.arange(steps) + 0.5) * step_seconds
+        return incidents
     with path.open(newline="", encoding="utf-8") as handle:
         for row in csv.DictReader(handle):
             try:
@@ -97,7 +97,15 @@ def _read_labels(path: Path, steps: int, step_seconds: float) -> np.ndarray:
                 raise ValueError(f"{path}: need start_s, end_s and label ({exc!r})") from exc
             if label not in CLASSES:
                 raise ValueError(f"{path}: unknown label {label!r}")
-            labels[(centres >= start) & (centres < end)] = CLASSES.index(label)
+            incidents.append((start, end, CLASSES.index(label)))
+    return incidents
+
+
+def _step_labels(incidents: list[tuple[float, float, int]], steps: int) -> np.ndarray:
+    labels = np.zeros(steps, np.int64)
+    centres = (np.arange(steps) + 0.5) * STEP_SECONDS
+    for start, end, label in incidents:
+        labels[(centres >= start) & (centres < end)] = label
     return labels
 
 
@@ -154,8 +162,8 @@ def iter_observations(folder: str | Path) -> Iterator[Observation]:
 def load_observations(folder: str | Path) -> tuple[dict, list[Observation], np.ndarray]:
     """Read a short session folder at once into (meta, observations, labels)."""
     meta, observations = read_meta(folder), list(iter_observations(folder))
-    labels = _read_labels(Path(folder) / "labels.csv", len(observations), STEP_SECONDS)
-    return meta, observations, labels
+    incidents = _read_labels(Path(folder) / "labels.csv")
+    return meta, observations, _step_labels(incidents, len(observations))
 
 
 def save_session(
@@ -238,10 +246,12 @@ def load_dataset(root: str | Path, detector=None, faces=None) -> list[SessionDat
     folders = sorted(p.parent for p in Path(root).glob("*/meta.json"))
     if not folders:
         raise FileNotFoundError(f"no session folders with meta.json under {root}")
+    # Read all labels first: a typo should not surface after hours of video analysis.
+    incidents = [_read_labels(folder / "labels.csv") for folder in folders]
     out = []
-    for folder in folders:
+    for folder, rows in zip(folders, incidents):
         name = read_meta(folder).get("session_id", folder.name)
         data = extract(name, iter_observations(folder), None, detector, faces)
-        data.labels = _read_labels(folder / "labels.csv", len(data), STEP_SECONDS)
+        data.labels = _step_labels(rows, len(data))
         out.append(data)
     return out

@@ -96,6 +96,16 @@ def test_loader_names_the_file_with_a_mistake(tmp_path, name, text):
         load_observations(tmp_path / "s")
 
 
+def test_a_typo_in_the_labels_is_reported_before_the_analysis(tmp_path, monkeypatch):
+    observations, labels = generate_observations(5, steps=4)
+    for name in ("a", "b"):
+        save_session(tmp_path / name, observations, labels, {"session_id": name})
+    (tmp_path / "b" / "labels.csv").write_text("start_s,end_s,label\n0,1,fone\n")
+    monkeypatch.setattr(FeatureExtractor, "step", lambda *_: pytest.fail("analysed first"))
+    with pytest.raises(ValueError, match="b.labels.csv: unknown label 'fone'"):
+        load_dataset(tmp_path)
+
+
 def test_label_runs():
     assert label_runs(np.array([0, 0, 2, 2, 0])) == [(0, 2), (2, 4), (4, 5)]
     assert label_runs(np.array([])) == []

@@ -638,6 +638,15 @@ def test_bad_samples_are_rejected(client, session):
     assert send(client, session, frame=b"\xff" * (3 << 20)).status_code == 413
 
 
+@pytest.mark.parametrize("path", ["/verify_student", "/api/sessions/{}/sample", "/api/sessions/{}/events"])
+def test_deeply_nested_json_is_a_bad_request(client, session, app, path):
+    app.testing = False  # answer as in production instead of raising
+    nested = "[" * 200_000
+    body = {"data": {"events": nested}} if path.endswith("sample") else {
+        "data": nested, "content_type": "application/json"}
+    assert client.post(path.format(session[0]), headers=session[1], **body).status_code == 400
+
+
 def test_image_size_is_checked_before_decoding():
     data = bytearray(jpeg(64, 48))
     assert jpeg_size(bytes(data)) == (64, 48)

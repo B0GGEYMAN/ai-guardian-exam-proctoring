@@ -70,7 +70,10 @@ def _bearer() -> str:
 
 
 def _json_body() -> dict:
-    body = request.get_json(silent=True)
+    try:
+        body = request.get_json(silent=True)
+    except RecursionError:  # thousands of nested brackets
+        body = None
     if not isinstance(body, dict):
         abort(400, "expected a JSON object")
     return body
@@ -255,7 +258,7 @@ def create_app(settings: Settings | None = None, detector=None, faces=None) -> F
     def sample(session_id):
         try:
             raw_events = json.loads(request.form.get("events", "[]"))
-        except ValueError:
+        except (ValueError, RecursionError):
             abort(400, "events must be JSON")
         events = _parse_events(raw_events, PAGE_EVENTS)
         session = live.get(session_id, threshold())

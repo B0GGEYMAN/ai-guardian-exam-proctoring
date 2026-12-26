@@ -112,7 +112,7 @@ async function sendSample() {
     await api("/sample", { method: "POST", body: form });
     $("status").textContent = "Monitoring is on";
   } catch (error) {
-    if (error.status === 401 && session === current) return stop("This session has ended.");
+    if (error.status === 401 && session === current) return stop("This session has ended. Reload the page to check in again.");
     queue = [...events, ...queue].slice(-MAX_QUEUE); // keep events for the next try
     if (error.status !== 429) $("status").textContent = `Connection problem, retrying (${error.message})`;
   } finally {

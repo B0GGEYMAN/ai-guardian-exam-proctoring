@@ -362,6 +362,25 @@ def test_a_check_in_for_the_next_exam_starts_from_zero(client, session, clock):
     assert not_seen(client, session[0]) == (0, 0)
 
 
+def test_the_token_of_a_closed_tab_stops_working(client, session, clock):
+    """Closing the tab does not end a session, so its token used to work for ever."""
+    path = f"/api/sessions/{session[0]}"
+    for _ in range(8):  # samples keep the session, even when the camera shows nothing
+        clock.advance(3600)
+        assert client.post(f"{path}/sample", data={"events": "[]"}, headers=session[1]).status_code == 200
+    for hours, status in ((5, 200), (2, 401)):  # but reports of the desktop agent do not
+        clock.advance(hours * 3600)
+        reply = client.post(f"{path}/events", json={"events": [{"type": "app_clear"}]}, headers=session[1])
+        assert reply.status_code == status
+    assert send(client, session).status_code == 401
+    assert send(client, check_in(client)).status_code == 200
+
+
+def test_a_session_that_never_sent_a_sample_expires_too(client, session, clock):
+    clock.advance(7 * 3600)
+    assert send(client, session).status_code == 401
+
+
 @pytest.mark.parametrize("picture", [{}, {"frame": jpeg()}])
 def test_time_without_a_new_picture_is_time_not_seen(client, session, clock, picture):
     """No picture at all, or the last one again and again from a stopped camera."""

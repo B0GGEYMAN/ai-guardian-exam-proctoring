@@ -50,7 +50,9 @@ CREATE INDEX IF NOT EXISTS gaps_session ON gaps(session_id);
 """
 
 SHORT_GAP = 5.0  # seconds without a new camera picture that are not worth counting
-SAME_EXAM = 6 * 3600.0  # a new check-in within this time continues the same exam
+# A new check-in within this time continues the same exam; a session without a sample for
+# longer is over.
+SAME_EXAM = 6 * 3600.0
 
 
 def digest(secret: str) -> str:
@@ -159,10 +161,18 @@ class Store:
         return session_id, token
 
     def session_active(self, session_id: str, token: str) -> bool:
-        rows = self._rows("SELECT token_hash, ended_at FROM sessions WHERE id=?", session_id)
+        # Not last_seen: a session with a stopped camera still sends samples.
+        rows = self._rows(
+            "SELECT token_hash, ended_at, MAX(started_at, COALESCE("
+            "(SELECT MAX(ts) FROM timeline WHERE session_id=sessions.id), 0)) AS last_sample "
+            "FROM sessions WHERE id=?", session_id,
+        )
         expected = rows[0]["token_hash"] if rows else digest("")
         valid = hmac.compare_digest(expected, digest(token))
-        return bool(valid and rows and rows[0]["ended_at"] is None)
+        return bool(
+            valid and rows and rows[0]["ended_at"] is None
+            and time.time() - rows[0]["last_sample"] < SAME_EXAM
+        )
 
     def end_session(self, session_id: str) -> None:
         with self._db() as db:

@@ -132,8 +132,9 @@ it is opened.
 
 Security choices: the proctor token (`ai-guardian token`), student codes and session tokens
 are random, never chosen by a person, stored only as hashes and compared in constant time.
-They have 64 random bits or more, so guessing is hopeless without a limit on attempts, and
-there is none: it would only let somebody lock the proctor or an exam room out. The server
-does not start without a proctor token. Image dimensions are checked before
-decoding; bearer headers instead of cookies rule out CSRF; a strict content security
+A session token stops working when the session ends, or after 6 hours without a sample,
+because closing the tab does not end a session. All of them have 64 random bits or more, so
+guessing is hopeless without a limit on attempts, and there is none: it would only let
+somebody lock the proctor or an exam room out. The server does not start without a proctor
+token. Image dimensions are checked before decoding; bearer headers instead of cookies rule out CSRF; a strict content security
 policy allows no inline script.

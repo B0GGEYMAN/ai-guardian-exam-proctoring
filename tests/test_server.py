@@ -424,6 +424,32 @@ def test_a_stopped_camera_is_reported_once_and_never_scored(client, session, det
     assert detail["flags"] == [] and {p["risk"] for p in detail["timeline"]} == {0}
 
 
+def test_a_pause_is_not_time_with_a_still_camera(client, session, clock):
+    """A dark picture may repeat, and one repeat after a pause does not make 30 s of them."""
+    dark = jpeg()
+
+    def sample(pause):
+        clock.advance(pause)
+        return send(client, session, frame=dark).json["camera_still"]
+
+    assert [sample(pause) for pause in (0.5, 31, 0.5)] == [False] * 3
+    assert "camera_still" not in [kind for kind, _ in proctor_events(client, session[0])]
+    # A slow line sends few samples. Each of them counts for 5 s at most.
+    assert [sample(20) for _ in range(6)] == [False] * 4 + [True] * 2
+    assert [kind for kind, _ in proctor_events(client, session[0])].count("camera_still") == 1
+
+
+def test_the_student_is_told_what_the_proctor_sees(client, session, clock):
+    picture = jpeg()
+    answers = []
+    for _ in range(70):
+        clock.advance(0.5)
+        answers.append(send(client, session, frame=picture).json["camera_still"])
+    assert answers[:60] == [False] * 60 and answers[-1] is True
+    clock.advance(0.5)
+    assert send(client, session).json["camera_still"] is False
+
+
 def test_samples_without_any_picture_are_reported(client, session, clock):
     path = f"/api/sessions/{session[0]}/sample"
     for _ in range(100):

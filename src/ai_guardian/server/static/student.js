@@ -109,8 +109,10 @@ async function sendSample() {
       form.append("sample_rate", audioContext.sampleRate);
     }
     form.append("events", JSON.stringify(events));
-    await api("/sample", { method: "POST", body: form });
-    $("status").textContent = "Monitoring is on";
+    const { camera_still } = await api("/sample", { method: "POST", body: form });
+    $("status").textContent = camera_still
+      ? "Your camera sends no new picture. Check that it is not covered and that there is light."
+      : "Monitoring is on";
   } catch (error) {
     if (error.status === 401 && session === current) return stop("This session has ended. Reload the page to check in again.");
     queue = [...events, ...queue].slice(-MAX_QUEUE); // keep events for the next try

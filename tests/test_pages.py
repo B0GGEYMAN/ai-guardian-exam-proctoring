@@ -48,7 +48,7 @@ const page = {
     return media(Object.keys(wanted));
   } }, clipboard: { writeText: async (text) => { page.copied = text; } } },
   location: { origin: "https://exam.example.edu" }, wait: (ms) => new Promise((done) => setTimeout(done, ms)),
-  online: true, hang: false, refuse: 0,
+  online: true, hang: false, refuse: 0, answer: {},
   // Speeds the clock up. An old browser has no AbortSignal.timeout.
   AbortSignal: {}, AbortController, clearTimeout,
   setTimeout: (action, ms) => { page.patience = ms; return setTimeout(action, ms / 1000); },
@@ -62,7 +62,7 @@ const page = {
     received.push(JSON.parse(body.get("events")));
     if (page.hang) await new Promise((_, fail) => signal?.addEventListener("abort", fail));
     if (!page.online) throw new Error("network down");
-    return { ok: !page.refuse, status: page.refuse, json: async () => ({}) };
+    return { ok: !page.refuse, status: page.refuse, json: async () => page.answer };
   },
 };
 """
@@ -191,6 +191,21 @@ def test_a_stopped_camera_ends_the_monitoring_and_tells_the_student():
     assert sent == 1
     assert "camera has stopped" in message and "Start again" in message
     assert (checkin, exam) == (False, True)
+
+
+def test_the_student_is_told_that_the_camera_sends_no_new_picture():
+    texts = run_page("student.js", STUDENT, """
+        session = { session_id: "s", token: "t" };
+        const texts = [];
+        for (const camera_still of [false, true, false]) {
+          answer = { status: "ok", camera_still };
+          await sendSample();
+          texts.push($("status").textContent);
+        }
+        return texts;
+    """)
+    assert texts[0] == texts[2] == "Monitoring is on"
+    assert "Your camera sends no new picture" in texts[1]
 
 
 def test_a_late_answer_for_the_old_session_does_not_end_the_new_one():

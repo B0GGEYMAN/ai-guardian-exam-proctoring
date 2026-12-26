@@ -270,7 +270,7 @@ def create_app(settings: Settings | None = None, detector=None, faces=None) -> F
                 session.process(observation, events)
         except TooFast:
             abort(429, "samples are arriving too fast")
-        return jsonify(status="ok")
+        return jsonify(status="ok", camera_still=session.camera_still)
 
     @app.post("/api/sessions/<session_id>/events")
     @student_session

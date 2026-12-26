@@ -83,8 +83,8 @@ never spans a network outage. Each such pause is listed among the session's even
 Somebody could pause the camera on purpose to do something unseen. The server therefore
 remembers when each student was last seen, which means the last **new** camera picture. A
 sample without a picture does not count, and neither does one with exactly the same picture
-as before: a live camera has noise, so only a stopped one repeats itself. Every gap of more
-than 5 s is stored, and the proctor's session list shows the total, such as "not seen 590 s
+as before. A stopped camera repeats its last picture for ever; a live one has noise, so its
+pictures differ, except when they are almost black. Every gap of more than 5 s is stored, and the proctor's session list shows the total, such as "not seen 590 s
 in 20 pauses". A student who ends the session and checks in again within 6 hours does not
 start from zero: the time in between counts too.
 
@@ -93,7 +93,9 @@ connection looks the same: a slow line needs up to 20 s for one sample. A covere
 a completely dark room also counts as not seen.
 
 If samples keep coming for 30 s without a new picture, the session's events also list
-"camera still", once each time. It is not scored either. The student page checks the camera
+"camera still", once each time, and the student page says "Your camera sends no new
+picture". It is not scored either, and pauses between samples do not add up to it. The
+student page checks the camera
 before every sample. When the camera has stopped, for example because it was unplugged, the
 page stops too, says so, and shows the check-in form to start again. When a shared screen
 stops, it says so and goes on without it, because sharing is optional.

@@ -63,3 +63,4 @@ figure { margin: 0; position: relative; }
 #chart .cursor { stroke: var(--ink); }
 .tip { position: absolute; top: 0; padding: 4px 8px; font-size: .85rem; background: var(--surface); border: 1px solid var(--muted); border-radius: 6px; pointer-events: none; white-space: nowrap; }
 #message { color: var(--error); }
+#message:not(:empty) { position: sticky; top: 0; z-index: 1; padding: 8px 0; background: var(--page); } /* always in view */

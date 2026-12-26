@@ -160,6 +160,7 @@ def test_pages_and_security_headers(client):
     page = client.get("/").text
     assert "Desktop agent (optional)" in page and "<details open" not in page
     for text in (page, client.get("/proctor").text):
+        assert text.index('id="message"') < text.index("<section")  # in view when it changes
         assert "6 hours" in text  # time between two check-ins counts as not seen
     assert "agree to be monitored" in page and "style=" not in page and "onclick" not in page
 

@@ -40,8 +40,16 @@ flowchart LR
 The paper names KRCDS and DBS-KM; the details above are **our formulation** of those
 ideas, not a transcription of the paper's algorithms.
 
-A signal that is missing (no face model, no screen sharing) gets a neutral value.
-`face_known = 0` tells the scorers that faces are unknown rather than absent.
+A signal that is missing (no face model, no microphone, no screen sharing) gets a neutral
+value. `face_known = 0` tells the scorers that faces are unknown rather than absent. There
+is no such column for sound: silence and a missing microphone look the same. The rules then
+see no speech and nothing else changes. A trained model may become less sensitive when it
+has only seen sessions with sound: with the sound removed from 12 synthetic sessions, the
+random forest raised 5 flags instead of 26. The proctor therefore sees "no microphone" when
+there is none or it stops during the exam, and "no sound" when the browser cannot record it.
+
+The desktop agent runs on the student's computer, under the student's control. Its silence
+says nothing about which apps are open.
 
 ## Model inputs
 
@@ -67,12 +75,36 @@ raising a flag, but finds fewer incidents that are already under way at the star
    if that is higher).
 
 The live server starts this evidence afresh after 30 s without a sample, so that a flag
-never spans a network outage. Such a pause is no evidence of cheating, but somebody could
-make pauses on purpose to keep evidence from adding up. Each one is therefore listed among
-the session's events ("no samples for 45 s") and counted in the proctor's session list.
+never spans a network outage. Each such pause is listed among the session's events
+("no samples for 45 s").
 
 Each flag carries reasons built from the raw features, such as "phone-like object in
 5 of 6 steps (best confidence 0.81)", so that a proctor can check the claim.
+
+## Time not seen
+
+Somebody could pause the camera on purpose to do something unseen. The server therefore
+remembers when each student was last seen, which means the last **new** camera picture. A
+sample without a picture does not count, and neither does one with exactly the same picture
+as before. A stopped camera repeats its last picture for ever; a live one has noise, so its
+pictures differ, except when they are almost black.
+
+Every gap of more than 5 s is stored, and the proctor's session list shows the total, such as
+"not seen 590 s in 20 pauses". A student who ends the session and checks in again within 6
+hours does not start from zero: the time in between counts too. The server does not know when
+an exam ends, so a break between two exams on one day also counts.
+
+This total is never a flag and never changes a score, because honest reasons look the same: a
+weak connection (a slow line needs up to 20 s for one sample), a busy server, a dark room or a
+covered camera.
+
+If samples keep coming for 30 s without a new picture, the session's events also list
+"camera still", once each time, and the student page says "Your camera sends no new
+picture". It is not scored either, and pauses between samples do not add up to it.
+
+The student page checks the camera before every sample. When the camera has stopped, for
+example because it was unplugged, the page stops too, says so, and shows the check-in form to
+start again. When a shared screen or the microphone stops, it says so and goes on without it.
 
 ## Server
 
@@ -83,12 +115,22 @@ per process, so run **one** process with several threads, for example
 option keeps uploads in memory; Waitress otherwise buffers bodies over 512 KB in a
 temporary file. A session has at most one sample in analysis; a second one gets a 429.
 All events are scored, but at most 300 a minute are stored per session; the proctor sees an
-"event flood" entry when some were left out.
+"event flood" entry when some were left out. The proctor's page shows the latest 50 events
+of each type, so that many focus changes cannot push out a paste, and gives the totals of the
+types that have more.
+
+Events come from the student's computer, so they carry no free text, with one exception:
+`blocked_app` names the app. The desktop agent sends only names from its blocklist, but a
+script that has the session token can put any text of up to 80 characters there. Read it as a
+claim from the student's computer. The exam page's own route refuses the agent's types. A
+session keeps a copy of the student's name from check-in; editing the roster later does not
+rename old evidence. A database from an older version gets the missing tables and column when
+it is opened.
 
 | Route | Who | Purpose |
 |---|---|---|
 | `POST /verify_student` | student | roster check, consent, session token |
-| `POST /api/sessions/<id>/sample` | session token | one step: JPEG frame, PCM audio, optional screen, events |
+| `POST /api/sessions/<id>/sample` | session token | one step: JPEG frame, PCM audio, optional screen, browser events |
 | `GET, POST /api/sessions/<id>/events` | session token | own event log; desktop agent events |
 | `POST /api/sessions/<id>/end` | session token | finish |
 | `GET /detections` | proctor | latest flags |
@@ -96,10 +138,11 @@ All events are scored, but at most 300 a minute are stored per session; the proc
 | `GET /api/proctor/overview`, `GET, DELETE /api/proctor/sessions/<id>` | proctor | live view, deletion |
 | `POST /api/proctor/students`, `POST /api/proctor/flags/<id>/review` | proctor | roster, review decision |
 
-Security choices: the proctor token comes from the environment and is compared in
-constant time; student codes and session tokens are random and stored only as hashes;
-failed attempts are rate limited per address (behind a reverse proxy, configure the
-forwarded address or all clients share one limit), but a right student code always gets
-in, so that nobody can lock an exam room out; image dimensions are checked before
-decoding; bearer headers instead of cookies rule out CSRF; a strict content security
+Security choices: the proctor token (`ai-guardian token`), student codes and session tokens
+are random, never chosen by a person, stored only as hashes and compared in constant time.
+A session token stops working when the session ends, or after 6 hours without a sample,
+because closing the tab does not end a session. All of them have 64 random bits or more, so
+guessing is hopeless without a limit on attempts, and there is none: it would only let
+somebody lock the proctor or an exam room out. The server does not start without a proctor
+token. Image dimensions are checked before decoding; bearer headers instead of cookies rule out CSRF; a strict content security
 policy allows no inline script.

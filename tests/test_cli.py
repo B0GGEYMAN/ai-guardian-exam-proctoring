@@ -1,3 +1,4 @@
+import getpass
 import json
 import tracemalloc
 
@@ -5,6 +6,7 @@ import cv2
 import numpy as np
 import pytest
 
+from ai_guardian import agent
 from ai_guardian.cli import main
 from ai_guardian.demo import read_source, run_demo
 from ai_guardian.fusion.scorers import RuleScorer
@@ -78,10 +80,35 @@ def test_demo_flags_something_in_synthetic_data(capsys):
 
 
 def test_errors_are_messages_not_tracebacks(tmp_path, capsys, monkeypatch):
-    monkeypatch.delenv("AI_GUARDIAN_PROCTOR_TOKEN", raising=False)
+    monkeypatch.setenv("AI_GUARDIAN_DB", str(tmp_path / "g.db"))
     assert main(["demo", str(tmp_path / "missing.mp4")]) == 2
     assert main(["serve"]) == 2
-    assert "AI_GUARDIAN_PROCTOR_TOKEN" in capsys.readouterr().err
+    assert "ai-guardian token" in capsys.readouterr().err
+
+
+def test_the_token_command_and_the_server_name_the_database(tmp_path, capsys, monkeypatch):
+    """In another folder, the default path is another database."""
+    monkeypatch.setenv("AI_GUARDIAN_DB", "exam.db")
+    folders = [tmp_path / "one", tmp_path / "two"]
+    for folder in folders:
+        folder.mkdir()
+    monkeypatch.chdir(folders[0])
+    assert main(["token"]) == 0
+    assert str(folders[0] / "exam.db") in capsys.readouterr().out
+    monkeypatch.chdir(folders[1])
+    assert main(["serve"]) == 2
+    assert str(folders[1] / "exam.db") in capsys.readouterr().err
+
+
+def test_the_token_command_makes_a_token_that_the_server_accepts(tmp_path, capsys):
+    path = str(tmp_path / "g.db")
+    tokens = []
+    for _ in range(2):
+        assert main(["token", "--db", path]) == 0
+        tokens.append(capsys.readouterr().out.split()[-1])
+    store = Store(path)
+    assert [store.check_proctor_token(t) for t in tokens] == [False, True]
+    assert tokens[1] not in str(store._rows("SELECT * FROM settings"))
 
 
 def test_purge_refuses_a_cutoff_in_the_future(tmp_path, capsys):
@@ -101,6 +128,23 @@ def test_add_student_refuses_a_name_that_cannot_check_in(tmp_path, capsys):
     for name in ("", "  ", "x" * 81, "two\nlines"):
         assert main(["add-student", "S-1", name, "t@example.edu", "--db", path]) == 2
     assert main(["add-student", "S-1", "Test", "t@example.edu", "--db", path]) == 0
+
+
+def test_the_agent_asks_for_the_token_without_showing_it(monkeypatch, capsys):
+    """A token typed into the command would stay in the shell history."""
+    used, prompts = [], []
+    monkeypatch.setattr(agent, "run_agent", lambda server, session, token, blocklist: used.append(token))
+    monkeypatch.setattr(getpass, "getpass", lambda prompt: prompts.append(prompt) or answer)
+    monkeypatch.delenv("AI_GUARDIAN_SESSION_TOKEN", raising=False)
+    answer = "\x16 \u00a0s3cret\r\n"  # an old Windows console sends \x16 for Ctrl+V
+    assert main(["agent", "--session", "5e55"]) == 0
+    assert used == ["s3cret"] and len(prompts) == 1
+    answer = "\x16"
+    assert main(["agent", "--session", "5e55"]) == 2
+    monkeypatch.setenv("AI_GUARDIAN_SESSION_TOKEN", "from-env")
+    assert main(["agent", "--session", "5e55"]) == 0
+    assert used == ["s3cret", "from-env"] and len(prompts) == 2
+    assert "s3cret" not in "".join(capsys.readouterr())
 
 
 def test_cnn_lstm_without_tensorflow_explains(capsys, tmp_path):

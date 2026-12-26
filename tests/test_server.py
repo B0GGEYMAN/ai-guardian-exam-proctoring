@@ -19,14 +19,15 @@ from ai_guardian.agent import post_events, run_agent
 from ai_guardian.server import Settings, create_app
 from ai_guardian.server import app as app_module
 from ai_guardian.server import live as live_module
-from ai_guardian.server.app import FailureLimiter
+from ai_guardian.server import store as store_module
 from ai_guardian.server.live import decode_jpeg, jpeg_size
-from ai_guardian.server.store import Store
+from ai_guardian.server.store import Store, digest
 from ai_guardian.vision import Detection, FaceState
 
 TOKEN = "test-proctor-token-0123456789"
 PROCTOR = {"Authorization": f"Bearer {TOKEN}"}
 STUDENT = {"student_id": "S-1", "student_name": "Test Student", "student_email": "s1@example.edu"}
+RNG = np.random.default_rng(0)
 
 
 class FakeDetector:
@@ -52,7 +53,10 @@ def detector():
 @pytest.fixture
 def app(tmp_path, detector, monkeypatch):
     monkeypatch.setattr(live_module, "MIN_INTERVAL", 0.0)
-    return create_app(Settings(TOKEN, str(tmp_path / "t.db")), detector, FakeFaces())
+    path = str(tmp_path / "t.db")
+    with Store(path)._db() as db:
+        db.execute("INSERT INTO settings VALUES ('proctor_token', ?)", (digest(TOKEN),))
+    return create_app(Settings(path), detector, FakeFaces())
 
 
 @pytest.fixture
@@ -60,16 +64,21 @@ def client(app):
     return app.test_client()
 
 
-@pytest.fixture
-def session(client):
-    code = client.post("/api/proctor/students", json=STUDENT, headers=PROCTOR).json["access_code"]
-    reply = client.post("/verify_student", json={**STUDENT, "access_code": code, "consent": True})
+def check_in(client, person=STUDENT):
+    code = client.post("/api/proctor/students", json=person, headers=PROCTOR).json["access_code"]
+    reply = client.post("/verify_student", json={**person, "access_code": code, "consent": True})
     assert reply.status_code == 200
     return reply.json["session_id"], {"Authorization": f"Bearer {reply.json['token']}"}
 
 
+@pytest.fixture
+def session(client):
+    return check_in(client)
+
+
 def jpeg(width=160, height=120):
-    image = np.random.default_rng(0).integers(0, 255, (height, width, 3), np.uint8)
+    """A picture unlike the ones before it, as from a live camera."""
+    image = RNG.integers(0, 255, (height, width, 3), np.uint8)
     return cv2.imencode(".jpg", image)[1].tobytes()
 
 
@@ -85,7 +94,7 @@ class Clock:
     """Stands in for the time module: a wall clock that can jump and a steady one."""
 
     def __init__(self):
-        self.wall, self.steady = 1_800_000_000.0, 50.0
+        self.wall, self.steady = time.time(), 50.0
 
     def time(self):
         return self.wall
@@ -102,14 +111,30 @@ class Clock:
 def clock(monkeypatch):
     clock = Clock()
     monkeypatch.setattr(live_module, "time", clock)
+    monkeypatch.setattr(store_module, "time", clock)
     return clock
 
 
-def test_settings_refuse_weak_token():
-    with pytest.raises(ValueError):
-        Settings("")
-    with pytest.raises(ValueError):
-        Settings("short")
+def test_nobody_can_choose_a_guessable_proctor_token(tmp_path, monkeypatch):
+    """Sixteen times "a" used to be accepted."""
+    monkeypatch.setenv("AI_GUARDIAN_PROCTOR_TOKEN", "a" * 16)
+    monkeypatch.setenv("AI_GUARDIAN_DB", str(tmp_path / "new.db"))
+    with pytest.raises(ValueError, match="ai-guardian token"):
+        create_app()
+
+
+def test_wrong_tokens_do_not_lock_the_proctor_out(client):
+    wrong = {"Authorization": "Bearer " + "a" * 16}
+    for _ in range(12):
+        assert client.get("/api/proctor/overview", headers=wrong).status_code == 401
+    assert client.get("/api/proctor/overview", headers=PROCTOR).status_code == 200
+
+
+def test_a_new_proctor_token_replaces_the_old_one_at_once(client, app):
+    new = app.extensions["guardian"]["store"].new_proctor_token()
+    assert client.get("/api/proctor/overview", headers=PROCTOR).status_code == 401
+    headers = {"Authorization": f"Bearer {new}"}
+    assert client.get("/api/proctor/overview", headers=headers).status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -133,6 +158,10 @@ def test_pages_and_security_headers(client):
         assert "default-src 'self'" in reply.headers["Content-Security-Policy"]
         assert "unsafe" not in reply.headers["Content-Security-Policy"]
     page = client.get("/").text
+    assert "Desktop agent (optional)" in page and "<details open" not in page
+    for text in (page, client.get("/proctor").text):
+        assert text.index('id="message"') < text.index("<section")  # in view when it changes
+        assert "6 hours" in text  # time between two check-ins counts as not seen
     assert "agree to be monitored" in page and "style=" not in page and "onclick" not in page
 
 
@@ -148,10 +177,14 @@ def test_verification(client):
     assert client.post("/verify_student", json=good).status_code == 200
 
 
-def test_guessing_is_rate_limited(client):
-    bad = {**STUDENT, "access_code": "x", "consent": True}
-    codes = [client.post("/verify_student", json=bad).status_code for _ in range(12)]
-    assert codes[:10] == [403] * 10 and codes[-1] == 429
+def test_access_codes_may_be_typed_in_groups_or_capitals(client):
+    code = client.post("/api/proctor/students", json=STUDENT, headers=PROCTOR).json["access_code"]
+    grouped = f"\u00a0{code[:4]}-{code[4:8]}\u00a0{code[8:12]}\u2013{code[12:]} ".upper()
+    typed = {**STUDENT, "access_code": grouped, "consent": True}
+    assert client.post("/verify_student", json=typed).status_code == 200
+    for wrong in (code[:-1], "", "- -"):
+        reply = client.post("/verify_student", json={**typed, "access_code": wrong})
+        assert reply.status_code in (400, 403)
 
 
 def test_typos_of_classmates_do_not_lock_a_student_out(client):
@@ -161,16 +194,6 @@ def test_typos_of_classmates_do_not_lock_a_student_out(client):
         client.post("/verify_student", json={**STUDENT, "access_code": "x", "consent": True})
     good = {**STUDENT, "access_code": code, "consent": True}
     assert client.post("/verify_student", json=good).status_code == 200
-
-
-def test_setting_the_clock_back_does_not_extend_a_lockout(clock, monkeypatch):
-    monkeypatch.setattr(app_module, "time", clock)
-    limiter = FailureLimiter(limit=1, window=300)
-    limiter.fail("proctor")
-    assert limiter.blocked("proctor")
-    clock.advance(301)
-    clock.wall -= 3600
-    assert not limiter.blocked("proctor")
 
 
 def test_name_may_be_typed_with_combining_accents_or_extra_spaces(client):
@@ -217,8 +240,7 @@ def test_every_session_with_an_open_flag_is_listed(app):
 
 
 def test_new_check_in_ends_the_old_session(client, session):
-    code = client.post("/api/proctor/students", json=STUDENT, headers=PROCTOR).json["access_code"]
-    client.post("/verify_student", json={**STUDENT, "access_code": code, "consent": True})
+    check_in(client)
     assert send(client, session).status_code == 401
 
 
@@ -303,6 +325,156 @@ def test_the_proctor_sees_a_pattern_of_long_pauses(client, session, detector, cl
     assert [(e["type"], e["detail"]) for e in events] == [("no_samples", "for 31 s")] * 5
 
 
+def not_seen(client, session_id):
+    """(pauses, seconds in total) as the proctor sees them."""
+    rows = client.get("/api/proctor/overview", headers=PROCTOR).json["sessions"]
+    (row,) = [r for r in rows if r["id"] == session_id]
+    return row["gaps"], round(row["unseen"])
+
+
+def test_many_short_pauses_are_added_up(client, session, clock):
+    """20 pauses of 29 s are 580 s in which nobody was seen, and used to leave no trace."""
+    for _ in range(20):
+        send_steps(client, session, clock, 2)
+        send_steps(client, session, clock, 1, spacing=29)
+    assert not_seen(client, session[0]) == (20, 580)
+    assert client.get("/detections", headers=PROCTOR).json == []
+
+
+@pytest.mark.parametrize("pause,expected", [(4.5, (0, 0)), (5.5, (1, 6))])
+def test_a_pause_counts_from_five_seconds_on(client, session, clock, pause, expected):
+    send_steps(client, session, clock, 2)
+    send_steps(client, session, clock, 1, spacing=pause)
+    assert not_seen(client, session[0]) == expected
+
+
+def test_a_new_check_in_does_not_hide_the_time_away(client, session, clock):
+    send_steps(client, session, clock, 2)
+    client.post(f"/api/sessions/{session[0]}/end", headers=session[1])
+    clock.advance(600)
+    session = check_in(client)
+    send_steps(client, session, clock, 2, spacing=1)
+    assert not_seen(client, session[0]) == (1, 601)
+
+
+def test_a_check_in_for_the_next_exam_starts_from_zero(client, session, clock):
+    send_steps(client, session, clock, 2)
+    clock.advance(7 * 3600)
+    session = check_in(client)
+    send_steps(client, session, clock, 2, spacing=1)
+    assert not_seen(client, session[0]) == (0, 0)
+
+
+def test_the_token_of_a_closed_tab_stops_working(client, session, clock):
+    """Closing the tab does not end a session, so its token used to work for ever."""
+    path = f"/api/sessions/{session[0]}"
+    for _ in range(8):  # samples keep the session, even when the camera shows nothing
+        clock.advance(3600)
+        assert client.post(f"{path}/sample", data={"events": "[]"}, headers=session[1]).status_code == 200
+    for hours, status in ((5, 200), (2, 401)):  # but reports of the desktop agent do not
+        clock.advance(hours * 3600)
+        reply = client.post(f"{path}/events", json={"events": [{"type": "app_clear"}]}, headers=session[1])
+        assert reply.status_code == status
+    assert send(client, session).status_code == 401
+    assert send(client, check_in(client)).status_code == 200
+
+
+def test_a_session_that_never_sent_a_sample_expires_too(client, session, clock):
+    clock.advance(7 * 3600)
+    assert send(client, session).status_code == 401
+
+
+@pytest.mark.parametrize("picture", [{}, {"frame": jpeg()}])
+def test_time_without_a_new_picture_is_time_not_seen(client, session, clock, picture):
+    """No picture at all, or the last one again and again from a stopped camera."""
+    def frozen_samples(count):
+        for _ in range(count):
+            clock.advance(0.5)
+            data = {"events": "[]", **{k: (io.BytesIO(v), "f.jpg") for k, v in picture.items()}}
+            path = f"/api/sessions/{session[0]}/sample"
+            assert client.post(path, data=data, headers=session[1]).status_code == 200
+
+    send_steps(client, session, clock, 2)
+    frozen_samples(1)
+    before = client.get(f"/api/proctor/sessions/{session[0]}", headers=PROCTOR).json["last_seen"]
+    frozen_samples(239)
+    detail = client.get(f"/api/proctor/sessions/{session[0]}", headers=PROCTOR).json
+    assert detail["last_seen"] == before  # shown as "not seen for 120 s" while it lasts
+    send_steps(client, session, clock, 1)
+    assert not_seen(client, session[0]) == (1, pytest.approx(120, abs=1))
+
+
+def test_a_stopped_camera_is_reported_once_and_never_scored(client, session, detector, clock):
+    picture = jpeg()
+
+    def samples(count, frame):
+        for _ in range(count):
+            clock.advance(0.5)
+            assert send(client, session, frame=frame).status_code == 200
+
+    def reported():
+        path = f"/api/proctor/sessions/{session[0]}"
+        return [e["type"] for e in client.get(path, headers=PROCTOR).json["events"]]
+
+    samples(60, picture)  # 29.5 s after the first one
+    assert reported() == []
+    samples(200, picture)
+    assert reported() == ["camera_still"]
+    samples(1, None)  # a live picture
+    samples(100, picture)
+    assert reported() == ["camera_still"] * 2
+    detail = client.get(f"/api/proctor/sessions/{session[0]}", headers=PROCTOR).json
+    assert detail["flags"] == [] and {p["risk"] for p in detail["timeline"]} == {0}
+
+
+def test_a_pause_is_not_time_with_a_still_camera(client, session, clock):
+    """A dark picture may repeat, and one repeat after a pause does not make 30 s of them."""
+    dark = jpeg()
+
+    def sample(pause):
+        clock.advance(pause)
+        return send(client, session, frame=dark).json["camera_still"]
+
+    assert [sample(pause) for pause in (0.5, 31, 0.5)] == [False] * 3
+    assert "camera_still" not in [kind for kind, _ in proctor_events(client, session[0])]
+    # A slow line sends few samples. Each of them counts for 5 s at most.
+    assert [sample(20) for _ in range(6)] == [False] * 4 + [True] * 2
+    assert [kind for kind, _ in proctor_events(client, session[0])].count("camera_still") == 1
+
+
+def test_the_student_is_told_what_the_proctor_sees(client, session, clock):
+    picture = jpeg()
+    answers = []
+    for _ in range(70):
+        clock.advance(0.5)
+        answers.append(send(client, session, frame=picture).json["camera_still"])
+    assert answers[:60] == [False] * 60 and answers[-1] is True
+    clock.advance(0.5)
+    assert send(client, session).json["camera_still"] is False
+
+
+def test_samples_without_any_picture_are_reported(client, session, clock):
+    path = f"/api/sessions/{session[0]}/sample"
+    for _ in range(100):
+        clock.advance(0.5)
+        client.post(path, data={"events": "[]"}, headers=session[1])
+    events = client.get(f"/api/proctor/sessions/{session[0]}", headers=PROCTOR).json["events"]
+    assert [e["type"] for e in events] == ["camera_still"]
+
+
+def test_a_stopped_camera_cannot_push_a_session_off_the_dashboard(client, session, app, clock):
+    """Only 200 sessions are listed, and the ones that are running come first."""
+    for _ in range(130):
+        clock.advance(0.5)
+        data = {"events": "[]"}
+        client.post(f"/api/sessions/{session[0]}/sample", data=data, headers=session[1])
+    store = app.extensions["guardian"]["store"]
+    store.add_student("S-2", "Other", "o@example.edu")
+    for _ in range(205):
+        store.open_session("S-2")
+    assert session[0] in [s["id"] for s in store.sessions()]
+
+
 def test_flag_start_is_the_time_of_its_first_step(client, session, detector, clock):
     """Browsers slow a hidden page down to one sample per second."""
     send_steps(client, session, clock, 8, spacing=1.0)
@@ -323,6 +495,132 @@ def test_events_are_logged_and_drive_risk(client, session):
         send(client, session)
     assert client.get("/detections", headers=PROCTOR).json[0]["label"] == "app_switch"
     assert client.get(path, headers=session[1]).json[0]["detail"] == "anydesk"
+
+
+def proctor_events(client, session_id):
+    detail = client.get(f"/api/proctor/sessions/{session_id}", headers=PROCTOR).json
+    return [(e["type"], e["detail"]) for e in detail["events"]]
+
+
+def test_many_focus_changes_cannot_hide_a_paste(client, session):
+    """Only the last 100 events used to be shown, whatever they were."""
+    send(client, session, events=["paste"])
+    for _ in range(4):
+        send(client, session, events=["blur", "focus"] * 15)
+    shown = [kind for kind, _ in proctor_events(client, session[0])]
+    assert shown.count("paste") == 1 and shown.count("blur") == shown.count("focus") == 50
+    detail = client.get(f"/api/proctor/sessions/{session[0]}", headers=PROCTOR).json
+    assert detail["events_cut"] == {"blur": 60, "focus": 60}
+
+
+def test_a_list_with_all_events_is_not_called_cut(client, session):
+    send(client, session, events=["blur"] * 50)
+    detail = client.get(f"/api/proctor/sessions/{session[0]}", headers=PROCTOR).json
+    assert detail["events_cut"] == {} and len(detail["events"]) == 50
+
+
+def test_a_student_cannot_write_to_the_proctor(client, session):
+    """Only the desktop agent's report of a blocked app has a text: the name of the app."""
+    note = "Break approved by Prof. Rao"
+    for route in ("sample", "events"):
+        for kind in ("paste", "blur", "window_change", "app_clear", "no_microphone"):
+            events = [{"type": kind, "detail": note}]
+            body = {"data": {"events": json.dumps(events)}} if route == "sample" else {"json": {"events": events}}
+            path = f"/api/sessions/{session[0]}/{route}"
+            assert client.post(path, headers=session[1], **body).status_code == 400
+    assert proctor_events(client, session[0]) == []
+
+
+def test_the_exam_page_cannot_speak_for_the_desktop_agent(client, session):
+    for kind in ("window_change", "blocked_app", "app_clear"):
+        assert send(client, session, events=[kind]).status_code == 400
+    assert proctor_events(client, session[0]) == []
+
+
+def test_editing_the_roster_does_not_rename_old_evidence(client, session, detector):
+    detector.found = [Detection("person", 0.9), Detection("phone", 0.9)]
+    for _ in range(12):
+        send(client, session)
+    other = {**STUDENT, "student_name": "Somebody Else"}
+    new = check_in(client, other)
+    rows = client.get("/api/proctor/overview", headers=PROCTOR).json["sessions"]
+    assert {r["id"]: r["name"] for r in rows} == {session[0]: "Test Student", new[0]: "Somebody Else"}
+    detail = client.get(f"/api/proctor/sessions/{session[0]}", headers=PROCTOR).json
+    assert detail["name"] == "Test Student" and detail["flags"]
+
+
+OLD_SCHEMA = """
+CREATE TABLE students (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, code_hash TEXT NOT NULL,
+    added_at REAL NOT NULL
+);
+CREATE TABLE sessions (
+    id TEXT PRIMARY KEY,
+    student_id TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL,
+    consent_at REAL NOT NULL, started_at REAL NOT NULL, last_seen REAL NOT NULL, ended_at REAL
+);
+"""
+
+
+@pytest.fixture
+def old_database(tmp_path):
+    """The tables that are not here have not changed or are new; both are made on opening."""
+    path, now = tmp_path / "old.db", time.time()
+    with sqlite3.connect(path) as db:
+        db.executescript(OLD_SCHEMA)
+        db.execute("INSERT INTO students VALUES ('S-1', 'Asha', 'a@example.edu', ?, ?)", (digest("0abc"), now))
+        db.execute("INSERT INTO sessions VALUES ('old', 'S-1', ?, ?, ?, ?, NULL)", (digest("t"), now, now, now))
+    db.close()
+    return path
+
+
+def test_an_old_session_whose_student_was_deleted_by_hand_does_not_stop_the_upgrade(old_database):
+    """The sqlite3 program does not enforce foreign keys unless it is told to."""
+    with sqlite3.connect(old_database) as db:
+        db.execute("DELETE FROM students")
+    db.close()
+    (row,) = Store(old_database).sessions()
+    assert row["name"] == "S-1"
+
+
+def test_no_other_program_can_write_during_the_upgrade(old_database, monkeypatch):
+    """Two programs that both find the column missing would both try to add it."""
+    upgrade = Store._upgrade
+
+    def try_to_write(db):
+        other = sqlite3.connect(old_database, timeout=0)
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            other.execute("BEGIN IMMEDIATE")
+        other.close()
+        upgrade(db)
+
+    monkeypatch.setattr(Store, "_upgrade", staticmethod(try_to_write))
+    assert Store(old_database).sessions()[0]["name"] == "Asha"
+
+
+def test_a_database_from_before_the_names_were_copied_still_works(old_database):
+    path, now = old_database, time.time()
+    for _ in range(2):  # opening it again changes nothing
+        store = Store(path)
+    store.add_student("S-1", "Renamed", "a@example.edu")
+    assert store.session_active("old", "t")
+    store.add_point("old", now + 60, 0.0, "normal", new_picture=True)
+    (row,) = store.sessions()
+    assert (row["name"], row["gaps"], round(row["unseen"])) == ("Asha", 1, 60)
+    assert store.session_detail("old")["name"] == "Asha"
+    new, _ = store.open_session("S-1")
+    assert store.session_detail(new)["name"] == "Renamed"
+
+
+@pytest.mark.parametrize("kind", ["no_microphone", "no_sound"])
+def test_missing_sound_is_listed_and_does_not_change_the_score(client, session, kind):
+    assert send(client, session, events=[kind]).status_code == 200
+    for _ in range(12):
+        assert send(client, session).status_code == 200
+    detail = client.get(f"/api/proctor/sessions/{session[0]}", headers=PROCTOR).json
+    assert [e["type"] for e in detail["events"]] == [kind]
+    assert {p["risk"] for p in detail["timeline"]} == {0} and detail["flags"] == []
 
 
 def test_events_sent_again_after_a_lost_reply_count_once(client, session):
@@ -363,7 +661,7 @@ def test_a_held_paste_key_does_not_switch_the_monitoring_off(client, session, de
 
 def test_an_event_flood_cannot_hide_a_blocked_app(client, session, app):
     path = f"/api/sessions/{session[0]}/events"
-    body = {"events": [{"type": "focus", "detail": "x" * 80}] * 50}
+    body = {"events": [{"type": "focus"}] * 50}
     for _ in range(20):
         assert client.post(path, json=body, headers=session[1]).status_code == 200
     report = {"events": [{"type": "blocked_app", "detail": "anydesk"}]}
@@ -395,6 +693,15 @@ def test_bad_samples_are_rejected(client, session):
     assert send(client, session, audio=b"\0\0", rate=1).status_code == 400
     assert send(client, (session[0], {"Authorization": "Bearer no"})).status_code == 401
     assert send(client, session, frame=b"\xff" * (3 << 20)).status_code == 413
+
+
+@pytest.mark.parametrize("path", ["/verify_student", "/api/sessions/{}/sample", "/api/sessions/{}/events"])
+def test_deeply_nested_json_is_a_bad_request(client, session, app, path):
+    app.testing = False  # answer as in production instead of raising
+    nested = "[" * 200_000
+    body = {"data": {"events": nested}} if path.endswith("sample") else {
+        "data": nested, "content_type": "application/json"}
+    assert client.post(path.format(session[0]), headers=session[1], **body).status_code == 400
 
 
 def test_image_size_is_checked_before_decoding():
@@ -522,10 +829,10 @@ def test_sample_in_flight_while_the_proctor_deletes_the_session(client, session,
 def test_events_in_flight_while_the_proctor_deletes_the_session(client, session, app, monkeypatch):
     live, parse = app.extensions["guardian"]["live"], app_module._parse_events
 
-    def delete_now(raw):
+    def delete_now(raw, allowed):
         path = f"/api/proctor/sessions/{session[0]}"
         assert app.test_client().delete(path, headers=PROCTOR).status_code == 200
-        return parse(raw)
+        return parse(raw, allowed)
 
     monkeypatch.setattr(app_module, "_parse_events", delete_now)
     app.testing = False  # answer as in production instead of raising
@@ -599,7 +906,7 @@ def test_a_database_whose_mode_cannot_change_still_opens(tmp_path, monkeypatch):
 
 def test_secrets_are_not_stored_in_clear(session, app):
     content = "".join(
-        str(tuple(r)) for t in ("students", "sessions")
+        str(tuple(r.values())) for t in ("students", "sessions", "settings")
         for r in app.extensions["guardian"]["store"]._rows(f"SELECT * FROM {t}")
     )
     assert session[1]["Authorization"].split()[1] not in content and TOKEN not in content
@@ -617,6 +924,16 @@ def test_desktop_agent_over_http(app, client, session):
     assert client.get(f"/api/sessions/{session[0]}/events", headers=session[1]).json[0]["detail"] == "discord"
     with pytest.raises(ValueError, match="https"):
         run_agent("http://exam.example.edu", session[0], token)
+
+
+def test_the_agent_does_not_call_a_wrong_token_an_ended_session(monkeypatch, capsys):
+    def refuse(server, *_):
+        raise urllib.error.HTTPError(server, 401, "no", None, None)
+
+    monkeypatch.setattr(agent_module, "post_events", refuse)
+    monkeypatch.setattr(agent_module.AppMonitor, "poll", lambda self: [])
+    run_agent("http://127.0.0.1:1", "s", "wrong", interval=0)
+    assert "Token not accepted, or the session has ended" in capsys.readouterr().out
 
 
 def test_a_restarted_agent_clears_an_app_that_was_closed_meanwhile(monkeypatch):

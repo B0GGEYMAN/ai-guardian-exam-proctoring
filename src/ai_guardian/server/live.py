@@ -17,7 +17,7 @@ from .. import CLASSES
 from ..fusion.risk import Flag, RiskConfig, RiskEngine
 from ..fusion.windows import WINDOW
 from ..pipeline import FeatureExtractor, Observation, thumbnail
-from .store import Store
+from .store import SHORT_GAP, Store
 
 MAX_PIXELS = 1920 * 1200
 MAX_SCANS = 32  # progressive files have about 10; each scan costs a pass over the image
@@ -110,6 +110,8 @@ class LiveSession:
         self._flooded = float("-inf")  # when an event was last left out
         # When each recent step came in, on a clock that nobody can set back.
         self._steps: deque[float] = deque(maxlen=self.engine.config.span)
+        self._picture: int | None = None  # hash of the last camera picture
+        self._still = 0.0  # seconds of samples since it was new
         self._flag: tuple[Flag, int] | None = None  # (engine flag, database row)
 
     def _start_over(self) -> None:
@@ -161,6 +163,29 @@ class LiveSession:
             self.store.add_events(self.session_id, kept + notice)
         return len(kept)
 
+    @property
+    def camera_still(self) -> bool:
+        return self._still > MAX_GAP
+
+    def _is_new(self, frame: np.ndarray | None, silence: float) -> bool:
+        """Whether this picture differs from the last one; tell the proctor if none does.
+
+        A stopped camera gives the same picture for ever. A live one has noise, so its
+        pictures differ, except when they are almost black.
+        """
+        picture = self._picture if frame is None else hash(frame.tobytes())
+        if picture != self._picture:
+            self._picture, self._still = picture, 0.0
+            return True
+        reported = self.camera_still
+        self._still += min(silence, SHORT_GAP)  # a pause says nothing about the camera
+        if self.camera_still and not reported:
+            # Only listed, never scored: a covered camera or a dark room looks the same.
+            self.store.add_events(
+                self.session_id, [("camera_still", f"no new picture for {MAX_GAP:.0f} s")]
+            )
+        return False
+
     def process(self, obs: Observation, events: Sequence[Event] = ()) -> None:
         """Analyse one step, then store its events, score and flag changes (inside ``turn``)."""
         # The page sends events again when a reply is lost; they must not count twice.
@@ -196,7 +221,8 @@ class LiveSession:
             else:
                 self.store.extend_flag(self._flag[1], now, self._flag[0].peak)
         self.store.add_point(
-            self.session_id, now, self.engine.smoothed, CLASSES[int(proba.argmax())]
+            self.session_id, now, self.engine.smoothed, CLASSES[int(proba.argmax())],
+            new_picture=self._is_new(obs.frame, silence),
         )
         if events:
             self.store_events(events)

@@ -33,6 +33,10 @@
         <thead><tr><th>Student</th><th>Status</th><th>Risk now</th><th>Flags to review</th><th></th></tr></thead>
         <tbody id="sessions"></tbody>
       </table></div>
+      <p class="muted">"Not seen" adds up the time without a new camera picture, when longer than 5 s. It is
+        never a flag: a weak connection, a busy server, a dark room or a covered camera looks the same as a
+        stopped one. Time between two check-ins within 6 hours counts too, even a break between two exams.
+        Ask the student first.</p>
       <p id="noSessions" class="muted">No sessions yet. Add a student below and give them their access code.</p>
     </section>
 
@@ -45,6 +49,7 @@
       <h3>Flags</h3>
       <ul id="flags" class="cards"></ul>
       <h3>Browser and app events</h3>
+      <p id="eventsCut" class="muted"></p>
       <ul id="events" class="log"></ul>
       <button id="delete" type="button" class="quiet">Delete this session's data</button>
     </section>

@@ -36,7 +36,7 @@ async function attempt(action) {
     say("");
   } catch (error) {
     say(error.message);
-    if (error.status === 401 || error.status === 429) {
+    if (error.status === 401) {
       clearInterval(timer);
       sessionStorage.removeItem("proctorToken");
       $("dashboard").hidden = true;
@@ -45,11 +45,15 @@ async function attempt(action) {
   }
 }
 
+const duration = (seconds) =>
+  seconds < 600 ? `${Math.round(seconds)} s` : `${Math.round(seconds / 60)} min`;
+
 function status(session, now) {
   const silent = Math.round((session.ended_at ?? now) - session.last_seen);
-  let text = silent > 5 ? `no signal for ${silent} s` : "live";
-  if (session.ended_at) text = silent > 30 ? `ended ${silent} s after the last sample` : "ended";
-  return session.gaps ? `${text}, ${session.gaps} long pause${session.gaps > 1 ? "s" : ""}` : text;
+  let text = silent > 5 ? `no new picture for ${duration(silent)}` : "live";
+  if (session.ended_at) text = silent > 5 ? `ended ${duration(silent)} after the last picture` : "ended";
+  if (!session.gaps) return text;
+  return `${text}, not seen ${duration(session.unseen)} in ${session.gaps} pause${session.gaps > 1 ? "s" : ""}`;
 }
 
 function drawSessions(sessions, now) {
@@ -137,6 +141,12 @@ function drawFlags(flags) {
       }))))));
 }
 
+// ``cut``: the total of each type that has more events than the server sends.
+function cutNote(cut) {
+  const totals = Object.entries(cut).map(([type, total]) => `${total} ${pretty(type)}`);
+  return totals.length ? `Only the latest 50 of each type are listed. In all: ${totals.join(", ")}.` : "";
+}
+
 async function refresh() {
   const overview = await api("/api/proctor/overview");
   clockOffset = overview.now - Date.now() / 1000;
@@ -155,6 +165,7 @@ async function refresh() {
   $("detailTitle").textContent = `${detail.name} (${detail.student_id})`;
   drawChart(detail);
   if (!$("flags").contains(document.activeElement)) drawFlags(detail.flags);
+  $("eventsCut").textContent = cutNote(detail.events_cut);
   $("events").replaceChildren(...detail.events.map((e) =>
     el("li", { textContent: `${clock(e.ts)}: ${pretty(e.type)}${e.detail ? ` (${e.detail})` : ""}` })));
 }

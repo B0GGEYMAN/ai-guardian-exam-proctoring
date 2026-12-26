@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hmac
 import io
 import json
 import logging
@@ -10,11 +9,10 @@ import math
 import os
 import re
 import sqlite3
-import threading
 import time
-from collections import defaultdict, deque
 from dataclasses import dataclass
 from functools import wraps
+from pathlib import Path
 
 import numpy as np
 from flask import Flask, Request, abort, jsonify, render_template, request
@@ -31,12 +29,14 @@ log = logging.getLogger(__name__)
 STUDENT_ID = re.compile(r"[A-Za-z0-9_-]{1,32}")
 EMAIL = re.compile(r"[^@\s]{1,64}@[^@\s]{1,185}\.[^@\s.]{2,63}")
 REVIEWS = ("pending", "confirmed", "dismissed")
-MIN_TOKEN = 16
+AGENT_EVENTS = ("window_change", "blocked_app", "app_clear")  # only the desktop agent sends these
+PAGE_EVENTS = (  # the last two are only listed, never scored
+    *(kind for kind in EVENT_TYPES if kind not in AGENT_EVENTS), "no_microphone", "no_sound",
+)
 
 
 @dataclass(frozen=True)
 class Settings:
-    proctor_token: str
     database: str = "instance/guardian.db"
     model: str | None = None  # .joblib or .keras; None = transparent rules
     yolo_weights: str | None = None  # None = object detection off
@@ -44,11 +44,6 @@ class Settings:
     threshold: float = 0.6
 
     def __post_init__(self):
-        if len(self.proctor_token) < MIN_TOKEN:
-            raise ValueError(
-                f"AI_GUARDIAN_PROCTOR_TOKEN must be set to at least {MIN_TOKEN} characters, e.g. "
-                'python -c "import secrets; print(secrets.token_urlsafe(32))"'
-            )
         if not 0 < self.retention_days <= 3650:
             raise ValueError("retention must be between 0 and 3650 days")
 
@@ -56,34 +51,11 @@ class Settings:
     def from_env(cls) -> "Settings":
         env = os.environ.get
         return cls(
-            proctor_token=env("AI_GUARDIAN_PROCTOR_TOKEN", ""),
             database=env("AI_GUARDIAN_DB", cls.database),
             model=env("AI_GUARDIAN_MODEL") or None,
             yolo_weights=env("AI_GUARDIAN_YOLO") or None,
             retention_days=float(env("AI_GUARDIAN_RETENTION_DAYS", cls.retention_days)),
         )
-
-
-class FailureLimiter:
-    """Block an address after too many failed attempts in a time window."""
-
-    def __init__(self, limit: int = 10, window: float = 300):
-        self.limit, self.window = limit, window
-        self._failures: dict[str, deque[float]] = defaultdict(deque)
-        self._lock = threading.Lock()
-
-    def blocked(self, key: str) -> bool:
-        with self._lock:
-            times = self._failures.get(key)
-            while times and times[0] < time.monotonic() - self.window:
-                times.popleft()
-            if times is not None and not times:
-                del self._failures[key]
-            return bool(times) and len(times) >= self.limit
-
-    def fail(self, key: str) -> None:
-        with self._lock:
-            self._failures[key].append(time.monotonic())
 
 
 class InMemoryRequest(Request):
@@ -99,7 +71,10 @@ def _bearer() -> str:
 
 
 def _json_body() -> dict:
-    body = request.get_json(silent=True)
+    try:
+        body = request.get_json(silent=True)
+    except RecursionError:  # thousands of nested brackets
+        body = None
     if not isinstance(body, dict):
         abort(400, "expected a JSON object")
     return body
@@ -107,7 +82,10 @@ def _json_body() -> dict:
 
 def _text(body: dict, key: str, limit: int, required: bool = True) -> str:
     value = body.get(key, "")
-    if not isinstance(value, str) or len(value) > limit or not (value.isprintable()):
+    if not isinstance(value, str) or len(value) > limit:
+        abort(400, f"invalid {key}")
+    value = value.replace("\u00a0", " ")  # a no-break space, often pasted from a document
+    if not value.isprintable():
         abort(400, f"invalid {key}")
     value = value.strip()
     if required and not value:
@@ -125,17 +103,20 @@ def _student_fields(body: dict) -> tuple[str, str, str]:
     return student_id, name, email
 
 
-def _parse_events(raw) -> list[Event]:
+def _parse_events(raw, allowed: tuple[str, ...]) -> list[Event]:
     if not isinstance(raw, list) or len(raw) > 50:
         abort(400, "events must be a list of at most 50 items")
     events = []
     for item in raw:
-        if not isinstance(item, dict) or item.get("type") not in EVENT_TYPES:
+        if not isinstance(item, dict) or item.get("type") not in allowed:
             abort(400, "unknown event type")
         number = item.get("number")
         if number is not None and (type(number) is not int or number < 1):
             abort(400, "event number must be a positive integer")
-        events.append(Event(item["type"], _text(item, "detail", 80, required=False), number))
+        detail = _text(item, "detail", 80, required=False)
+        if detail and item["type"] != "blocked_app":  # its detail is the name of the app
+            abort(400, "this event type has no detail")
+        events.append(Event(item["type"], detail, number))
     return events
 
 
@@ -172,6 +153,11 @@ def create_app(settings: Settings | None = None, detector=None, faces=None) -> F
     app.json.sort_keys = False
 
     store = Store(settings.database)
+    if not store.has_proctor_token():
+        raise ValueError(
+            "no proctor token yet; make one with: "
+            f'ai-guardian token --db "{Path(settings.database).resolve()}"'
+        )
     scorer = load_scorer(settings.model)
     if detector is None and settings.yolo_weights:
         from ..vision import ObjectDetector
@@ -182,8 +168,7 @@ def create_app(settings: Settings | None = None, detector=None, faces=None) -> F
 
         faces = FaceAnalyser()
     live = LiveSessions(store, scorer, detector, faces)
-    limiter = FailureLimiter()
-    app.extensions["guardian"] = {"store": store, "live": live, "limiter": limiter}
+    app.extensions["guardian"] = {"store": store, "live": live}
     signals = {
         "scorer": scorer.name,
         "objects": "yolo" if detector else "off",
@@ -221,11 +206,9 @@ def create_app(settings: Settings | None = None, detector=None, faces=None) -> F
     def proctor_only(view):
         @wraps(view)
         def wrapped(*args, **kwargs):
-            key = f"proctor:{request.remote_addr}"
-            if limiter.blocked(key):
-                abort(429, "too many failed attempts, try again later")
-            if not hmac.compare_digest(_bearer().encode(), settings.proctor_token.encode()):
-                limiter.fail(key)
+            # No limit on attempts: the token has 256 random bits, and a limit would let
+            # anybody lock the proctor out.
+            if not store.check_proctor_token(_bearer()):
                 abort(401, "proctor token required")
             return view(*args, **kwargs)
 
@@ -268,13 +251,9 @@ def create_app(settings: Settings | None = None, detector=None, faces=None) -> F
         code = _text(body, "access_code", 64)
         if body.get("consent") is not True:
             abort(400, "consent is required before monitoring can start")
-        # A right code always gets in: it has 64 random bits, so the limit is not what stops
-        # guessing, and an exam room behind one address must not be locked out by one person.
+        # No limit on attempts here either: the code has 64 random bits, and an exam room
+        # behind one address must not be locked out by one person.
         if not store.check_student(student_id, name, email, code):
-            key = f"student:{request.remote_addr}"
-            if limiter.blocked(key):
-                abort(429, "too many failed attempts from this network, check your details")
-            limiter.fail(key)
             abort(403, "details do not match the exam roster")
         session_id, token = store.open_session(student_id)
         return jsonify(message="Student verified.", session_id=session_id, token=token)
@@ -284,9 +263,9 @@ def create_app(settings: Settings | None = None, detector=None, faces=None) -> F
     def sample(session_id):
         try:
             raw_events = json.loads(request.form.get("events", "[]"))
-        except ValueError:
+        except (ValueError, RecursionError):
             abort(400, "events must be JSON")
-        events = _parse_events(raw_events)
+        events = _parse_events(raw_events, PAGE_EVENTS)
         session = live.get(session_id, threshold())
         try:
             with session.turn():
@@ -296,12 +275,12 @@ def create_app(settings: Settings | None = None, detector=None, faces=None) -> F
                 session.process(observation, events)
         except TooFast:
             abort(429, "samples are arriving too fast")
-        return jsonify(status="ok")
+        return jsonify(status="ok", camera_still=session.camera_still)
 
     @app.post("/api/sessions/<session_id>/events")
     @student_session
     def add_events(session_id):
-        events = _parse_events(_json_body().get("events"))
+        events = _parse_events(_json_body().get("events"), PAGE_EVENTS + AGENT_EVENTS)
         session = live.get(session_id, threshold())
         stored = session.store_events(events)
         session.pending.extend(e.type for e in events)

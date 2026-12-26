@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import sys
@@ -139,6 +140,15 @@ def cmd_serve(args) -> None:
     app.run(host=args.host, port=args.port, debug=False, threaded=True)
 
 
+def cmd_token(args) -> None:
+    from .server.store import Store
+
+    token = Store(args.db).new_proctor_token()
+    # In full: the default path means another database in every folder.
+    print(f"database: {Path(args.db).resolve()}")
+    print(f"proctor token (shown only once): {token}")
+
+
 def cmd_add_student(args) -> None:
     from .server.app import EMAIL, STUDENT_ID
     from .server.store import Store
@@ -162,9 +172,14 @@ def cmd_purge(args) -> None:
 def cmd_agent(args) -> None:
     from .agent import run_agent
 
-    token = os.environ.get("AI_GUARDIAN_SESSION_TOKEN")
+    # Not an option of the command: it would stay in the shell history.
+    token = os.environ.get("AI_GUARDIAN_SESSION_TOKEN") or getpass.getpass(
+        "Token from the exam page (nothing appears while you paste): "
+    )
+    # Pasting can add spaces and control characters: old Windows consoles send \x16 for Ctrl+V.
+    token = "".join(c for c in token if c.isprintable()).strip()
     if not token:
-        raise ValueError("set AI_GUARDIAN_SESSION_TOKEN to the token of the exam session")
+        raise ValueError("no token was pasted; in an old Windows console, paste with a right click")
     run_agent(args.server, args.session, token, args.blocklist)
 
 
@@ -212,7 +227,11 @@ def build_parser() -> argparse.ArgumentParser:
     _add_vision_options(p)
     p.set_defaults(run=cmd_demo)
 
-    p = commands.add_parser("serve", help="run the web app (settings come from the environment)")
+    p = commands.add_parser("token", help="make the proctor token; an earlier one stops working")
+    p.add_argument("--db", default=database)
+    p.set_defaults(run=cmd_token)
+
+    p = commands.add_parser("serve", help="run the web app (needs a token; see README for settings)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=5000)
     p.set_defaults(run=cmd_serve)
@@ -229,7 +248,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--db", default=database)
     p.set_defaults(run=cmd_purge)
 
-    p = commands.add_parser("agent", help="desktop app monitor for a running session")
+    p = commands.add_parser("agent", help="desktop app monitor for a running session; asks for its token")
     p.add_argument("--server", default="http://127.0.0.1:5000")
     p.add_argument("--session", required=True, help="session id")
     p.add_argument("--blocklist", help="YAML blocklist (default: packaged one)")
@@ -244,6 +263,6 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, RuntimeError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):  # Ctrl+C, or Ctrl+D when asked for the token
         return 130
     return 0

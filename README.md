@@ -44,14 +44,16 @@ ai-guardian benchmark                     # KRCDS vs full search
 Run the web app:
 
 ```bash
-export AI_GUARDIAN_PROCTOR_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
-echo "$AI_GUARDIAN_PROCTOR_TOKEN"         # you need it to open the dashboard
+ai-guardian token                         # prints the proctor token once
 ai-guardian serve
 ```
 
-Open <http://127.0.0.1:5000/proctor>, add a student, and note the access code. The
-student checks in at <http://127.0.0.1:5000/>. In PowerShell, set the variable with
-`$env:AI_GUARDIAN_PROCTOR_TOKEN = "..."`.
+Open <http://127.0.0.1:5000/proctor> with that token, add a student, and note the access
+code. The student checks in at <http://127.0.0.1:5000/>; capitals, spaces and hyphens in
+the code do not matter, and a laptop without a microphone will do. Only a hash of the token is kept.
+If you lose it, run `ai-guardian token` again: the new token replaces the old one at once.
+Run both commands in the same folder, or set `AI_GUARDIAN_DB`; the first one prints the full
+path of its database.
 
 ### Real video
 
@@ -82,15 +84,32 @@ ai-guardian evaluate models/cnn_lstm.keras
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `AI_GUARDIAN_PROCTOR_TOKEN` | none, required | at least 16 characters |
 | `AI_GUARDIAN_YOLO` | off | YOLO weights, e.g. `yolov8n.pt` |
-| `AI_GUARDIAN_MODEL` | rules | `.joblib` or `.keras` file (load only files you trust) |
+| `AI_GUARDIAN_MODEL` | rules | `.joblib` or `.keras` file; load only models you trained yourself |
 | `AI_GUARDIAN_RETENTION_DAYS` | 30 | older records are deleted while the server is in use |
 | `AI_GUARDIAN_DB` | `instance/guardian.db` | SQLite file |
 
+A model file can run any program when it is loaded, so never use one from somebody else. The
+same goes for YOLO weights (`.pt`): take them only from Ultralytics or from your own training.
+
 A model trained on synthetic data is not fit for real sessions; keep the default rules
-until you have trained on suitable recordings. The optional desktop agent
-(`ai-guardian agent --help`) also reports blocklisted apps.
+until you have trained on suitable recordings.
+
+### Desktop agent (optional)
+
+A student can also run `ai-guardian agent` during the exam. It reports when an app on the
+[blocklist](src/ai_guardian/data/blocklist.yml) is open and when the active window changes,
+without its title. The exam page has a closed "Desktop agent" section that copies the
+command, and separately the session token, which the agent asks for. The page never shows
+the token.
+
+Starting it takes the student out of the exam page, first to run the command and then to paste
+the token. That is logged, and after 4 to 8 seconds the default rules raise a flag. If your exam uses
+the agent, expect these events at the start and dismiss the flag.
+
+**A silent agent proves nothing.** It may not be running, the app may have been renamed, or
+the student may have changed the program. Treat its reports as a hint and its silence as no
+information.
 
 ## Results in short
 
@@ -132,19 +151,30 @@ More detail: [architecture](docs/architecture.md), [data format](docs/data_forma
 - The voice detector hears speech-like sound, not who speaks. A television can trigger it.
 - The browser cannot see other devices or programs, and a determined user can bypass
   client-side checks.
+- **Forged video cannot be detected.** A virtual camera can play a recording of a calm
+  student. The server notices only a picture that is missing or never changes.
+- "Not seen" time is no proof of anything. A weak connection, a busy server, a dark room or a
+  covered camera looks the same as a stopped one. Time between two check-ins within 6 hours
+  counts too, so a break between two exams on one day shows up as one long pause.
 - Verification uses roster details and an access code, not face recognition.
 - For anything beyond your own machine, use HTTPS (browsers require it for the camera)
   and a production WSGI server; see the [architecture notes](docs/architecture.md#server).
 
 ## Privacy and fair use
 
-- Monitoring starts only after consent, and students see the events logged about them.
+- Monitoring starts only after consent. During the exam, students see the browser events
+  that the page logs. They do **not** see their risk score, their flags, how long they were
+  not seen, or what the desktop agent reports. Only the proctor sees those, so tell students
+  about them and show them on request.
 - Images and sound are analysed in memory and never written to disk by the server.
-- Stored: roster details, scores, events and flags. They are deleted after the retention
+- Stored: roster details, scores, events, flags and the times without a new picture. They are deleted after the retention
   period, and a proctor can delete a session at any time.
 - A flag is a request for human review, never an automatic penalty. Give students a way
   to respond, and offer an alternative to those who cannot or will not be monitored.
 - Check the law and your institution's rules before use.
+
+How to report a security problem, and what the server cannot protect against:
+[SECURITY.md](SECURITY.md).
 
 ## Citation
 

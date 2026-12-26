@@ -1,13 +1,25 @@
 :root {
   color-scheme: light dark;
-  --page: light-dark(#f6f6f4, #111111);
-  --surface: light-dark(#ffffff, #191919);
-  --ink: light-dark(#191919, #efefef);
-  --muted: light-dark(#666666, #9c9c9c);
-  --line: light-dark(#dddddd, #383838);
-  --series: light-dark(#257de0, #338ced);
+  --page: #f6f6f4;
+  --surface: #ffffff;
+  --ink: #191919;
+  --muted: #666666;
+  --line: #dddddd;
+  --series: #257de0;
+  --error: #a51f20;
   --button: #1b64be;
   --critical: #dc3c3d;
+}
+@media (prefers-color-scheme: dark) { /* light-dark() would be shorter, but needs a browser from 2024 */
+  :root {
+    --page: #111111;
+    --surface: #191919;
+    --ink: #efefef;
+    --muted: #9c9c9c;
+    --line: #383838;
+    --series: #338ced;
+    --error: #ff9c9c;
+  }
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -50,4 +62,5 @@ figure { margin: 0; position: relative; }
 #chart .flag { fill: var(--critical); opacity: .16; }
 #chart .cursor { stroke: var(--ink); }
 .tip { position: absolute; top: 0; padding: 4px 8px; font-size: .85rem; background: var(--surface); border: 1px solid var(--muted); border-radius: 6px; pointer-events: none; white-space: nowrap; }
-#message { color: light-dark(#a51f20, #ff9c9c); }
+#message { color: var(--error); }
+#message:not(:empty) { position: sticky; top: 0; z-index: 1; padding: 8px 0; background: var(--page); } /* always in view */

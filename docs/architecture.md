@@ -119,8 +119,10 @@ All events are scored, but at most 300 a minute are stored per session; the proc
 of each type, so that many focus changes cannot push out a paste, and gives the totals of the
 types that have more.
 
-Events come from the student's computer, so they carry no free text: only `blocked_app` has a
-detail, the name of the app. The exam page's own route refuses the desktop agent's types. A
+Events come from the student's computer, so they carry no free text, with one exception:
+`blocked_app` names the app. The desktop agent sends only names from its blocklist, but a
+script that has the session token can put any text of up to 80 characters there. Read it as a
+claim from the student's computer. The exam page's own route refuses the agent's types. A
 session keeps a copy of the student's name from check-in; editing the roster later does not
 rename old evidence. A database from an older version gets the missing tables and column when
 it is opened.

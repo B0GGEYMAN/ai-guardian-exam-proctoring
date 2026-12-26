@@ -926,6 +926,16 @@ def test_desktop_agent_over_http(app, client, session):
         run_agent("http://exam.example.edu", session[0], token)
 
 
+def test_the_agent_does_not_call_a_wrong_token_an_ended_session(monkeypatch, capsys):
+    def refuse(server, *_):
+        raise urllib.error.HTTPError(server, 401, "no", None, None)
+
+    monkeypatch.setattr(agent_module, "post_events", refuse)
+    monkeypatch.setattr(agent_module.AppMonitor, "poll", lambda self: [])
+    run_agent("http://127.0.0.1:1", "s", "wrong", interval=0)
+    assert "Token not accepted, or the session has ended" in capsys.readouterr().out
+
+
 def test_a_restarted_agent_clears_an_app_that_was_closed_meanwhile(monkeypatch):
     """The server keeps "blocked app open" until it hears otherwise."""
     sent = []

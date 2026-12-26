@@ -136,10 +136,10 @@ def test_the_agent_asks_for_the_token_without_showing_it(monkeypatch, capsys):
     monkeypatch.setattr(agent, "run_agent", lambda server, session, token, blocklist: used.append(token))
     monkeypatch.setattr(getpass, "getpass", lambda prompt: prompts.append(prompt) or answer)
     monkeypatch.delenv("AI_GUARDIAN_SESSION_TOKEN", raising=False)
-    answer = " s3cret\n"
+    answer = "\x16 \u00a0s3cret\r\n"  # an old Windows console sends \x16 for Ctrl+V
     assert main(["agent", "--session", "5e55"]) == 0
     assert used == ["s3cret"] and len(prompts) == 1
-    answer = ""
+    answer = "\x16"
     assert main(["agent", "--session", "5e55"]) == 2
     monkeypatch.setenv("AI_GUARDIAN_SESSION_TOKEN", "from-env")
     assert main(["agent", "--session", "5e55"]) == 0

@@ -103,6 +103,10 @@ without its title. The exam page has a closed "Desktop agent" section that copie
 command, and separately the session token, which the agent asks for. The page never shows
 the token.
 
+Starting it takes the student out of the exam page, first to run the command and then to paste
+the token. That is logged, and after 4 to 8 seconds the default rules raise a flag. If your exam uses
+the agent, expect these events at the start and dismiss the flag.
+
 **A silent agent proves nothing.** It may not be running, the app may have been renamed, or
 the student may have changed the program. Treat its reports as a hint and its silence as no
 information.

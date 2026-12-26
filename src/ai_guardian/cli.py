@@ -175,9 +175,11 @@ def cmd_agent(args) -> None:
     # Not an option of the command: it would stay in the shell history.
     token = os.environ.get("AI_GUARDIAN_SESSION_TOKEN") or getpass.getpass(
         "Token from the exam page (nothing appears while you paste): "
-    ).strip()
+    )
+    # Pasting can add spaces and control characters: old Windows consoles send \x16 for Ctrl+V.
+    token = "".join(c for c in token if c.isprintable()).strip()
     if not token:
-        raise ValueError("the agent needs the token that the exam page copies")
+        raise ValueError("no token was pasted; in an old Windows console, paste with a right click")
     run_agent(args.server, args.session, token, args.blocklist)
 
 

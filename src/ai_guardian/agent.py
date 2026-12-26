@@ -38,7 +38,7 @@ def run_agent(server: str, session_id: str, token: str, blocklist: str | None = 
                 unsent = []
             except urllib.error.HTTPError as exc:
                 if exc.code == 401:
-                    print("Session has ended.")
+                    print("Token not accepted, or the session has ended.")
                     return
                 print(f"server refused events: {exc}")
             except OSError as exc:

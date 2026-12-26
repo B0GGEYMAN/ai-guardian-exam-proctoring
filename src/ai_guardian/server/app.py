@@ -82,7 +82,10 @@ def _json_body() -> dict:
 
 def _text(body: dict, key: str, limit: int, required: bool = True) -> str:
     value = body.get(key, "")
-    if not isinstance(value, str) or len(value) > limit or not (value.isprintable()):
+    if not isinstance(value, str) or len(value) > limit:
+        abort(400, f"invalid {key}")
+    value = value.replace("\u00a0", " ")  # a no-break space, often pasted from a document
+    if not value.isprintable():
         abort(400, f"invalid {key}")
     value = value.strip()
     if required and not value:

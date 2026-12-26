@@ -179,7 +179,7 @@ def test_verification(client):
 
 def test_access_codes_may_be_typed_in_groups_or_capitals(client):
     code = client.post("/api/proctor/students", json=STUDENT, headers=PROCTOR).json["access_code"]
-    grouped = f" {code[:4]}-{code[4:8]} {code[8:12]}\u2013{code[12:]}".upper()
+    grouped = f"\u00a0{code[:4]}-{code[4:8]}\u00a0{code[8:12]}\u2013{code[12:]} ".upper()
     typed = {**STUDENT, "access_code": grouped, "consent": True}
     assert client.post("/verify_student", json=typed).status_code == 200
     for wrong in (code[:-1], "", "- -"):

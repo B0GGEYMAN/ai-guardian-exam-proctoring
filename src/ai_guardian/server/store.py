@@ -49,6 +49,7 @@ CREATE INDEX IF NOT EXISTS flags_session ON flags(session_id, start_ts);
 CREATE INDEX IF NOT EXISTS gaps_session ON gaps(session_id);
 """
 
+EVENTS_SHOWN = 50  # of each type; proctor.js names this number too
 SHORT_GAP = 5.0  # seconds without a new camera picture that are not worth counting
 # A new check-in within this time continues the same exam; a session without a sample for
 # longer is over.
@@ -216,7 +217,8 @@ class Store:
         )
         return {
             **rows[0], "timeline": timeline[::-1],
-            "events": self.events(session_id), "flags": self.flags(session_id),
+            "events": self.events(session_id), "events_cut": self.events_cut(session_id),
+            "flags": self.flags(session_id),
         }
 
     def delete_session(self, session_id: str) -> bool:
@@ -244,7 +246,15 @@ class Store:
                 [(session_id, now, kind, detail) for kind, detail in events],
             )
 
-    def events(self, session_id: str, limit: int = 50) -> list[dict]:
+    def events_cut(self, session_id: str) -> dict[str, int]:
+        """How many events there are of each type that has more than are shown."""
+        rows = self._rows(
+            "SELECT type, COUNT(*) AS total FROM events WHERE session_id=? "
+            "GROUP BY type HAVING total > ?", session_id, EVENTS_SHOWN,
+        )
+        return {r["type"]: r["total"] for r in rows}
+
+    def events(self, session_id: str, limit: int = EVENTS_SHOWN) -> list[dict]:
         """The latest events of each type, so that many of one cannot push out another."""
         return self._rows(
             "SELECT ts, type, detail FROM (SELECT *, ROW_NUMBER() OVER "

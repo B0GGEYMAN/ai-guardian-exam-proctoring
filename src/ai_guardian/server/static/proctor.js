@@ -138,6 +138,12 @@ function drawFlags(flags) {
       }))))));
 }
 
+// ``cut``: the total of each type that has more events than the server sends.
+function cutNote(cut) {
+  const totals = Object.entries(cut).map(([type, total]) => `${total} ${pretty(type)}`);
+  return totals.length ? `Only the latest 50 of each type are listed. In all: ${totals.join(", ")}.` : "";
+}
+
 async function refresh() {
   const overview = await api("/api/proctor/overview");
   clockOffset = overview.now - Date.now() / 1000;
@@ -156,6 +162,7 @@ async function refresh() {
   $("detailTitle").textContent = `${detail.name} (${detail.student_id})`;
   drawChart(detail);
   if (!$("flags").contains(document.activeElement)) drawFlags(detail.flags);
+  $("eventsCut").textContent = cutNote(detail.events_cut);
   $("events").replaceChildren(...detail.events.map((e) =>
     el("li", { textContent: `${clock(e.ts)}: ${pretty(e.type)}${e.detail ? ` (${e.detail})` : ""}` })));
 }

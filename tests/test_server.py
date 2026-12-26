@@ -506,6 +506,14 @@ def test_many_focus_changes_cannot_hide_a_paste(client, session):
         send(client, session, events=["blur", "focus"] * 15)
     shown = [kind for kind, _ in proctor_events(client, session[0])]
     assert shown.count("paste") == 1 and shown.count("blur") == shown.count("focus") == 50
+    detail = client.get(f"/api/proctor/sessions/{session[0]}", headers=PROCTOR).json
+    assert detail["events_cut"] == {"blur": 60, "focus": 60}
+
+
+def test_a_list_with_all_events_is_not_called_cut(client, session):
+    send(client, session, events=["blur"] * 50)
+    detail = client.get(f"/api/proctor/sessions/{session[0]}", headers=PROCTOR).json
+    assert detail["events_cut"] == {} and len(detail["events"]) == 50
 
 
 def test_a_student_cannot_write_to_the_proctor(client, session):

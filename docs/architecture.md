@@ -113,7 +113,8 @@ option keeps uploads in memory; Waitress otherwise buffers bodies over 512 KB in
 temporary file. A session has at most one sample in analysis; a second one gets a 429.
 All events are scored, but at most 300 a minute are stored per session; the proctor sees an
 "event flood" entry when some were left out. The proctor's page shows the latest 50 events
-of each type, so that many focus changes cannot push out a paste.
+of each type, so that many focus changes cannot push out a paste, and gives the totals of the
+types that have more.
 
 Events come from the student's computer, so they carry no free text: only `blocked_app` has a
 detail, the name of the app. The exam page's own route refuses the desktop agent's types. A

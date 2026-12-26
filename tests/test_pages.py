@@ -73,7 +73,7 @@ const element = () => ({
   contains: () => false, clientWidth: 300,
 });
 const session = (id) => ({ id, student_id: id, name: id, started_at: 0, last_seen: 0,
-  ended_at: null, flags: 0, pending: 0, risk: 0, timeline: [], events: [] });
+  ended_at: null, flags: 0, pending: 0, risk: 0, timeline: [], events: [], events_cut: {} });
 const waiting = {};
 const page = {
   sessionStorage: { getItem: () => "", setItem() {} },
@@ -258,6 +258,13 @@ def test_the_session_list_shows_the_time_not_seen():
         "no new picture for 42 s, not seen 7 s in 1 pause",
         "ended", "ended 600 s after the last picture",
     ]
+
+
+def test_the_proctor_is_told_when_the_event_list_is_cut():
+    texts = run_page("proctor.js", PROCTOR, """
+        return [cutNote({}), cutNote({ tab_hidden: 60, paste: 320 })];
+    """)
+    assert texts == ["", "Only the latest 50 of each type are listed. In all: 60 tab hidden, 320 paste."]
 
 
 def test_a_late_answer_does_not_show_another_student_than_the_selected_one():

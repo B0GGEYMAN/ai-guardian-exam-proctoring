@@ -602,12 +602,13 @@ def test_a_database_from_before_the_names_were_copied_still_works(old_database):
     assert store.session_detail(new)["name"] == "Renamed"
 
 
-def test_a_missing_microphone_is_listed_and_does_not_change_the_score(client, session):
-    assert send(client, session, events=["no_microphone"]).status_code == 200
+@pytest.mark.parametrize("kind", ["no_microphone", "no_sound"])
+def test_missing_sound_is_listed_and_does_not_change_the_score(client, session, kind):
+    assert send(client, session, events=[kind]).status_code == 200
     for _ in range(12):
         assert send(client, session).status_code == 200
     detail = client.get(f"/api/proctor/sessions/{session[0]}", headers=PROCTOR).json
-    assert [e["type"] for e in detail["events"]] == ["no_microphone"]
+    assert [e["type"] for e in detail["events"]] == [kind]
     assert {p["risk"] for p in detail["timeline"]} == {0} and detail["flags"] == []
 
 

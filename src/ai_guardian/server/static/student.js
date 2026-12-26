@@ -3,7 +3,8 @@ const STEP_MS = 500, MAX_QUEUE = 50;
 // A dead connection must not block the next sample for ever, but a slow line needs up to
 // 20 s for one. Stay below MAX_GAP in live.py, after which the server starts over.
 const PATIENCE_MS = 25000;
-let session = null, busy = false, timer = null, audioContext = null, screenVideo = null;
+let session = null, busy = false, timer = null, audioContext = null;
+let screenVideo = null, microphone = null; // null when not used
 let queue = [], eventNumber = 0, pcm = [], pcmLength = 0;
 const streams = [];
 
@@ -93,6 +94,11 @@ async function sendSample() {
     screenVideo = null;
     say("Screen sharing has stopped. The rest of the monitoring goes on.");
   }
+  if (microphone?.readyState === "ended") {
+    microphone = null;
+    log("no_microphone");
+    say("Your microphone has stopped. The monitoring goes on without sound.");
+  }
   if (busy) return;
   busy = true;
   const current = session;
@@ -157,7 +163,9 @@ $("studentForm").addEventListener("submit", async (event) => {
     $("preview").srcObject = camera;
     $("checkin").hidden = true;
     $("exam").hidden = false;
-    await startAudio(camera).catch(() => log("no_microphone")); // fails when there is no sound track
+    microphone = camera.getAudioTracks()[0];
+    // Fails without a microphone, and in browsers without AudioWorklet.
+    await startAudio(camera).catch(() => log(microphone ? "no_sound" : "no_microphone"));
     timer = setInterval(sendSample, STEP_MS);
   } catch (error) {
     if (session) await api("/end", { method: "POST" }).catch(() => {});

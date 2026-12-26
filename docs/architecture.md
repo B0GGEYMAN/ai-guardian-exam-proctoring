@@ -45,8 +45,8 @@ value. `face_known = 0` tells the scorers that faces are unknown rather than abs
 is no such column for sound: silence and a missing microphone look the same. The rules then
 see no speech and nothing else changes. A trained model may become less sensitive when it
 has only seen sessions with sound: with the sound removed from 12 synthetic sessions, the
-random forest raised 5 flags instead of 26. The proctor therefore sees a "no microphone"
-event.
+random forest raised 5 flags instead of 26. The proctor therefore sees "no microphone" when
+there is none or it stops during the exam, and "no sound" when the browser cannot record it.
 
 The desktop agent runs on the student's computer, under the student's control. Its silence
 says nothing about which apps are open.

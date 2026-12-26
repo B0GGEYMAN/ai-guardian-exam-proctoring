@@ -32,7 +32,7 @@ class Form extends FormData {
   constructor(form) { super(); for (const [k, v] of Object.entries(form ?? {})) this.set(k, v); }
 }
 const media = (kinds) => ({ getVideoTracks: () => [{ readyState: "live" }],
-  getAudioTracks: () => kinds.includes("audio") ? [{}] : [], getTracks: () => [] });
+  getAudioTracks: () => kinds.includes("audio") ? [page.sound] : [], getTracks: () => [] });
 class Sound {
   audioWorklet = { addModule: async () => {} };
   createMediaStreamSource(stream) {
@@ -41,10 +41,10 @@ class Sound {
   }
 }
 const page = {
-  clearInterval, setInterval() {}, received, video, checkIns: 0, microphone: true,
+  clearInterval, setInterval() {}, received, video, checkIns: 0, hasMicrophone: true, sound: { readyState: "live" },
   FormData: Form, AudioContext: Sound, AudioWorkletNode: class { port = {}; },
   navigator: { mediaDevices: { getUserMedia: async (wanted) => {
-    if (wanted.audio && !page.microphone) throw new Error("Requested device not found");
+    if (wanted.audio && !page.hasMicrophone) throw new Error("Requested device not found");
     return media(Object.keys(wanted));
   } }, clipboard: { writeText: async (text) => { page.copied = text; } } },
   location: { origin: "https://exam.example.edu" }, wait: (ms) => new Promise((done) => setTimeout(done, ms)),
@@ -150,16 +150,32 @@ def test_a_request_that_never_ends_does_not_stop_the_monitoring():
     assert len(batches) == 2
 
 
-@pytest.mark.parametrize("microphone", [True, False])
-def test_a_laptop_without_a_microphone_can_check_in(microphone):
+@pytest.mark.parametrize("setup,events", [
+    ("", []),
+    ("hasMicrophone = false", ["no_microphone"]),
+    ("AudioWorkletNode = undefined", ["no_sound"]),  # the microphone is there, the browser is old
+])
+def test_a_laptop_without_a_microphone_can_check_in(setup, events):
     check_ins, batches = run_page("student.js", STUDENT, f"""
-        microphone = {json.dumps(microphone)};
+        {setup};
         await $("studentForm").onsubmit({{ preventDefault() {{}}, target: {{ consent: "on" }} }});
         await sendSample();
         return [checkIns, received];
     """)
     assert check_ins == 1
-    assert [e["type"] for e in batches[0]] == ([] if microphone else ["no_microphone"])
+    assert [e["type"] for e in batches[0]] == events
+
+
+def test_a_microphone_that_is_lost_during_the_exam_is_reported_once():
+    batches, message = run_page("student.js", STUDENT, """
+        await $("studentForm").onsubmit({ preventDefault() {}, target: { consent: "on" } });
+        await sendSample();
+        sound.readyState = "ended";
+        for (let i = 0; i < 3; i++) await sendSample();
+        return [received, $("message").textContent];
+    """)
+    assert [[e["type"] for e in batch] for batch in batches] == [[], ["no_microphone"], [], []]
+    assert "microphone has stopped" in message
 
 
 def test_the_agent_command_comes_without_the_token_and_the_page_never_shows_it():

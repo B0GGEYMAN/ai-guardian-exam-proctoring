@@ -29,8 +29,8 @@ STUDENT_ID = re.compile(r"[A-Za-z0-9_-]{1,32}")
 EMAIL = re.compile(r"[^@\s]{1,64}@[^@\s]{1,185}\.[^@\s.]{2,63}")
 REVIEWS = ("pending", "confirmed", "dismissed")
 AGENT_EVENTS = ("window_change", "blocked_app", "app_clear")  # only the desktop agent sends these
-PAGE_EVENTS = (  # "no_microphone" is only listed, never scored
-    *(kind for kind in EVENT_TYPES if kind not in AGENT_EVENTS), "no_microphone",
+PAGE_EVENTS = (  # the last two are only listed, never scored
+    *(kind for kind in EVENT_TYPES if kind not in AGENT_EVENTS), "no_microphone", "no_sound",
 )
 
 

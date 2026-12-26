@@ -90,8 +90,8 @@ class Store:
         if "student_name" not in [c["name"] for c in db.execute("PRAGMA table_info(sessions)")]:
             db.execute("ALTER TABLE sessions ADD COLUMN student_name TEXT NOT NULL DEFAULT ''")
             db.execute(
-                "UPDATE sessions SET student_name="
-                "(SELECT name FROM students WHERE id=sessions.student_id)"
+                "UPDATE sessions SET student_name=COALESCE("  # a student may be gone from the roster
+                "(SELECT name FROM students WHERE id=sessions.student_id), student_id)"
             )
 
     @contextmanager

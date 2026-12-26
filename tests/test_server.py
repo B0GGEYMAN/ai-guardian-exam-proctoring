@@ -338,6 +338,13 @@ def test_many_short_pauses_are_added_up(client, session, clock):
     assert client.get("/detections", headers=PROCTOR).json == []
 
 
+@pytest.mark.parametrize("pause,expected", [(4.5, (0, 0)), (5.5, (1, 6))])
+def test_a_pause_counts_from_five_seconds_on(client, session, clock, pause, expected):
+    send_steps(client, session, clock, 2)
+    send_steps(client, session, clock, 1, spacing=pause)
+    assert not_seen(client, session[0]) == expected
+
+
 def test_a_new_check_in_does_not_hide_the_time_away(client, session, clock):
     send_steps(client, session, clock, 2)
     client.post(f"/api/sessions/{session[0]}/end", headers=session[1])
@@ -500,7 +507,8 @@ CREATE TABLE sessions (
 """
 
 
-def test_a_database_from_before_the_names_were_copied_still_works(tmp_path):
+@pytest.fixture
+def old_database(tmp_path):
     """The tables that are not here have not changed or are new; both are made on opening."""
     path, now = tmp_path / "old.db", time.time()
     with sqlite3.connect(path) as db:
@@ -508,6 +516,35 @@ def test_a_database_from_before_the_names_were_copied_still_works(tmp_path):
         db.execute("INSERT INTO students VALUES ('S-1', 'Asha', 'a@example.edu', ?, ?)", (digest("0abc"), now))
         db.execute("INSERT INTO sessions VALUES ('old', 'S-1', ?, ?, ?, ?, NULL)", (digest("t"), now, now, now))
     db.close()
+    return path
+
+
+def test_an_old_session_whose_student_was_deleted_by_hand_does_not_stop_the_upgrade(old_database):
+    """The sqlite3 program does not enforce foreign keys unless it is told to."""
+    with sqlite3.connect(old_database) as db:
+        db.execute("DELETE FROM students")
+    db.close()
+    (row,) = Store(old_database).sessions()
+    assert row["name"] == "S-1"
+
+
+def test_no_other_program_can_write_during_the_upgrade(old_database, monkeypatch):
+    """Two programs that both find the column missing would both try to add it."""
+    upgrade = Store._upgrade
+
+    def try_to_write(db):
+        other = sqlite3.connect(old_database, timeout=0)
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            other.execute("BEGIN IMMEDIATE")
+        other.close()
+        upgrade(db)
+
+    monkeypatch.setattr(Store, "_upgrade", staticmethod(try_to_write))
+    assert Store(old_database).sessions()[0]["name"] == "Asha"
+
+
+def test_a_database_from_before_the_names_were_copied_still_works(old_database):
+    path, now = old_database, time.time()
     for _ in range(2):  # opening it again changes nothing
         store = Store(path)
     store.add_student("S-1", "Renamed", "a@example.edu")

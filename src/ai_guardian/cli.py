@@ -143,7 +143,10 @@ def cmd_serve(args) -> None:
 def cmd_token(args) -> None:
     from .server.store import Store
 
-    print(f"proctor token (shown only once): {Store(args.db).new_proctor_token()}")
+    token = Store(args.db).new_proctor_token()
+    # In full: the default path means another database in every folder.
+    print(f"database: {Path(args.db).resolve()}")
+    print(f"proctor token (shown only once): {token}")
 
 
 def cmd_add_student(args) -> None:

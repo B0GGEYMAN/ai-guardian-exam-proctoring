@@ -52,6 +52,8 @@ Open <http://127.0.0.1:5000/proctor> with that token, add a student, and note th
 code. The student checks in at <http://127.0.0.1:5000/>; capitals, spaces and hyphens in
 the code do not matter, and a laptop without a microphone will do. Only a hash of the token is kept.
 If you lose it, run `ai-guardian token` again: the new token replaces the old one at once.
+Run both commands in the same folder, or set `AI_GUARDIAN_DB`; the first one prints the full
+path of its database.
 
 ### Real video
 

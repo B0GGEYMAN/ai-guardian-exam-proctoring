@@ -12,6 +12,7 @@ import sqlite3
 import time
 from dataclasses import dataclass
 from functools import wraps
+from pathlib import Path
 
 import numpy as np
 from flask import Flask, Request, abort, jsonify, render_template, request
@@ -151,7 +152,8 @@ def create_app(settings: Settings | None = None, detector=None, faces=None) -> F
     store = Store(settings.database)
     if not store.has_proctor_token():
         raise ValueError(
-            f'no proctor token yet; make one with: ai-guardian token --db "{settings.database}"'
+            "no proctor token yet; make one with: "
+            f'ai-guardian token --db "{Path(settings.database).resolve()}"'
         )
     scorer = load_scorer(settings.model)
     if detector is None and settings.yolo_weights:

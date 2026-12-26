@@ -86,6 +86,20 @@ def test_errors_are_messages_not_tracebacks(tmp_path, capsys, monkeypatch):
     assert "ai-guardian token" in capsys.readouterr().err
 
 
+def test_the_token_command_and_the_server_name_the_database(tmp_path, capsys, monkeypatch):
+    """In another folder, the default path is another database."""
+    monkeypatch.setenv("AI_GUARDIAN_DB", "exam.db")
+    folders = [tmp_path / "one", tmp_path / "two"]
+    for folder in folders:
+        folder.mkdir()
+    monkeypatch.chdir(folders[0])
+    assert main(["token"]) == 0
+    assert str(folders[0] / "exam.db") in capsys.readouterr().out
+    monkeypatch.chdir(folders[1])
+    assert main(["serve"]) == 2
+    assert str(folders[1] / "exam.db") in capsys.readouterr().err
+
+
 def test_the_token_command_makes_a_token_that_the_server_accepts(tmp_path, capsys):
     path = str(tmp_path / "g.db")
     tokens = []

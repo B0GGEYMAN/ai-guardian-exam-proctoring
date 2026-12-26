@@ -251,12 +251,12 @@ def test_the_session_list_shows_the_time_not_seen():
     texts = run_page("proctor.js", PROCTOR, """
         const at = (values) => status({ last_seen: 100, ended_at: null, gaps: 0, unseen: 0, ...values }, 102);
         return [at({}), at({ gaps: 20, unseen: 589.7 }), at({ last_seen: 60, gaps: 1, unseen: 7 }),
-          at({ ended_at: 101 }), at({ ended_at: 700 })];
+          at({ ended_at: 101 }), at({ ended_at: 700 }), at({ gaps: 1, unseen: 10802 })];
     """)
     assert texts == [
         "live", "live, not seen 590 s in 20 pauses",
         "no new picture for 42 s, not seen 7 s in 1 pause",
-        "ended", "ended 600 s after the last picture",
+        "ended", "ended 10 min after the last picture", "live, not seen 180 min in 1 pause",
     ]
 
 

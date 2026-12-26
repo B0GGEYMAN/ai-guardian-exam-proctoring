@@ -147,6 +147,9 @@ More detail: [architecture](docs/architecture.md), [data format](docs/data_forma
   client-side checks.
 - **Forged video cannot be detected.** A virtual camera can play a recording of a calm
   student. The server notices only a picture that is missing or never changes.
+- "Not seen" time is no proof of anything. A weak connection, a busy server, a dark room or a
+  covered camera looks the same as a stopped one. Time between two check-ins within 6 hours
+  counts too, so a break between two exams on one day shows up as one long pause.
 - Verification uses roster details and an access code, not face recognition.
 - For anything beyond your own machine, use HTTPS (browsers require it for the camera)
   and a production WSGI server; see the [architecture notes](docs/architecture.md#server).

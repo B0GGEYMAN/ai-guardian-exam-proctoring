@@ -78,30 +78,33 @@ The live server starts this evidence afresh after 30 s without a sample, so that
 never spans a network outage. Each such pause is listed among the session's events
 ("no samples for 45 s").
 
+Each flag carries reasons built from the raw features, such as "phone-like object in
+5 of 6 steps (best confidence 0.81)", so that a proctor can check the claim.
+
 ## Time not seen
 
 Somebody could pause the camera on purpose to do something unseen. The server therefore
 remembers when each student was last seen, which means the last **new** camera picture. A
 sample without a picture does not count, and neither does one with exactly the same picture
 as before. A stopped camera repeats its last picture for ever; a live one has noise, so its
-pictures differ, except when they are almost black. Every gap of more than 5 s is stored, and the proctor's session list shows the total, such as "not seen 590 s
-in 20 pauses". A student who ends the session and checks in again within 6 hours does not
-start from zero: the time in between counts too.
+pictures differ, except when they are almost black.
 
-This total is never a flag and never changes a score, because an honest student on a weak
-connection looks the same: a slow line needs up to 20 s for one sample. A covered camera or
-a completely dark room also counts as not seen.
+Every gap of more than 5 s is stored, and the proctor's session list shows the total, such as
+"not seen 590 s in 20 pauses". A student who ends the session and checks in again within 6
+hours does not start from zero: the time in between counts too. The server does not know when
+an exam ends, so a break between two exams on one day also counts.
+
+This total is never a flag and never changes a score, because honest reasons look the same: a
+weak connection (a slow line needs up to 20 s for one sample), a busy server, a dark room or a
+covered camera.
 
 If samples keep coming for 30 s without a new picture, the session's events also list
 "camera still", once each time, and the student page says "Your camera sends no new
-picture". It is not scored either, and pauses between samples do not add up to it. The
-student page checks the camera
-before every sample. When the camera has stopped, for example because it was unplugged, the
-page stops too, says so, and shows the check-in form to start again. When a shared screen
-stops, it says so and goes on without it, because sharing is optional.
+picture". It is not scored either, and pauses between samples do not add up to it.
 
-Each flag carries reasons built from the raw features, such as "phone-like object in
-5 of 6 steps (best confidence 0.81)", so that a proctor can check the claim.
+The student page checks the camera before every sample. When the camera has stopped, for
+example because it was unplugged, the page stops too, says so, and shows the check-in form to
+start again. When a shared screen or the microphone stops, it says so and goes on without it.
 
 ## Server
 

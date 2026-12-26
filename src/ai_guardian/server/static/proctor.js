@@ -45,12 +45,15 @@ async function attempt(action) {
   }
 }
 
+const duration = (seconds) =>
+  seconds < 600 ? `${Math.round(seconds)} s` : `${Math.round(seconds / 60)} min`;
+
 function status(session, now) {
   const silent = Math.round((session.ended_at ?? now) - session.last_seen);
-  let text = silent > 5 ? `no new picture for ${silent} s` : "live";
-  if (session.ended_at) text = silent > 5 ? `ended ${silent} s after the last picture` : "ended";
+  let text = silent > 5 ? `no new picture for ${duration(silent)}` : "live";
+  if (session.ended_at) text = silent > 5 ? `ended ${duration(silent)} after the last picture` : "ended";
   if (!session.gaps) return text;
-  return `${text}, not seen ${Math.round(session.unseen)} s in ${session.gaps} pause${session.gaps > 1 ? "s" : ""}`;
+  return `${text}, not seen ${duration(session.unseen)} in ${session.gaps} pause${session.gaps > 1 ? "s" : ""}`;
 }
 
 function drawSessions(sessions, now) {

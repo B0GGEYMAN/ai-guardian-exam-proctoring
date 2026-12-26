@@ -159,6 +159,8 @@ def test_pages_and_security_headers(client):
         assert "unsafe" not in reply.headers["Content-Security-Policy"]
     page = client.get("/").text
     assert "Desktop agent (optional)" in page and "<details open" not in page
+    for text in (page, client.get("/proctor").text):
+        assert "6 hours" in text  # time between two check-ins counts as not seen
     assert "agree to be monitored" in page and "style=" not in page and "onclick" not in page
 
 
